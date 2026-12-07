@@ -109,21 +109,32 @@ export class IdentityRevocationService {
    *
    * Todo sello tomado hasta ahora queda inutil para esa identidad. Los listeners
    * corren despues, de forma sincrona, y uno que falle no impide al resto.
+   *
+   * Devuelve cuantos listeners fallaron. La barrera ya quedo levantada en
+   * cualquier caso (es lo primero y no puede fallar); lo que un fallo deja a
+   * medias es su efecto, por ejemplo cerrar los sockets registrados. Quien
+   * confirma la revocacion a un cliente decide si eso le impide responder
+   * `200`: repetir `revoke` es seguro y vuelve a ejecutar todos los listeners.
    */
-  revoke(kind: RevocableIdentityKind, id: string): void {
+  revoke(kind: RevocableIdentityKind, id: string): number {
     this.clock += 1;
     this.revokedAt.set(this.keyOf(kind, id), this.clock);
+
+    let failures = 0;
 
     for (const listener of this.listeners) {
       try {
         listener(kind, id);
       } catch (error) {
+        failures += 1;
         this.logger.error(
           `Revocation listener failed for ${kind} ${id}`,
           error instanceof Error ? error.stack : undefined,
         );
       }
     }
+
+    return failures;
   }
 
   /**

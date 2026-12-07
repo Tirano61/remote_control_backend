@@ -80,6 +80,19 @@ describe('IdentityRevocationService (barrera de revocacion)', () => {
     expect(barrier.isAdmissible(DEVICE, DEVICE_A, stamp)).toBe(false);
   });
 
+  it('devuelve cuantos listeners fallaron (0 si todos terminaron)', () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    barrier.subscribe(jest.fn());
+
+    expect(barrier.revoke(TECHNICIAN, DEVICE_A)).toBe(0);
+
+    barrier.subscribe(() => {
+      throw new Error('boom');
+    });
+
+    expect(barrier.revoke(TECHNICIAN, DEVICE_A)).toBe(1);
+  });
+
   it('darse de baja deja de recibir avisos', () => {
     const listener = jest.fn();
     const unsubscribe = barrier.subscribe(listener);

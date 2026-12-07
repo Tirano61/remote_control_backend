@@ -229,6 +229,8 @@ Captured automatically by the test scripts:
 ```text
 userToken          Login user, Check user status
 userId             Login user, Check user status
+managedUserId      Register user (the CREATED user; Deactivate user and
+                   Reactivate user act on it, never on the logged-in admin)
 deviceId           Create device, Generate enrollment, Activate device
 publicId           Create device, Generate enrollment, Activate device
 enrollmentCode     Generate enrollment

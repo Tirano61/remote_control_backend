@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module';
+import { UserAdministrationModule } from './auth/users/user-administration.module';
 import { buildTypeOrmOptions } from './config/database.config';
 import { DevicesModule } from './devices/devices.module';
 import { RemoteSessionsModule } from './remote-sessions/remote-sessions.module';
@@ -24,6 +25,8 @@ import { SupportRequestsModule } from './support-requests/support-requests.modul
         }),
     }),
     AuthModule,
+    // `PATCH /auth/users/:id`: desactivacion/reactivacion con revocacion.
+    UserAdministrationModule,
     DevicesModule,
     SupportRequestsModule,
     RemoteSessionsModule,

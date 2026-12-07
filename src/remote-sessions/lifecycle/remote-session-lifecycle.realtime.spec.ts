@@ -224,6 +224,12 @@ describe('Cierre automatico de sesiones (Socket.IO + REST)', () => {
       // La creacion bloquea el dispositivo (FOR SHARE) y comprueba isActive.
       if (entity === Device) return Promise.resolve(device);
 
+      // Y bloquea al tecnico (FOR SHARE) para comprobar que sigue activo.
+      if (entity === User)
+        return Promise.resolve(
+          (where as { id?: unknown }).id === technician.id ? technician : null,
+        );
+
       const row = rowsOf(entity).find((candidate) => matches(candidate, where));
 
       if (!row) return Promise.resolve(null);

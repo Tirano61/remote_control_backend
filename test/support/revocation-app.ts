@@ -12,6 +12,7 @@ import * as request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AuthModule } from '../../src/auth/auth.module';
 import { User } from '../../src/auth/entities/user.entity';
+import { UserAdministrationModule } from '../../src/auth/users/user-administration.module';
 import { ValidRoles } from '../../src/auth/interfaces/valid-roles';
 import { resolveDatabaseSsl } from '../../src/config/database.config';
 import { DEFAULT_SOCKET_IO_HEARTBEAT_CONFIG } from '../../src/config/socket-io-heartbeat.config';
@@ -175,6 +176,7 @@ export const startRevocationApp = async (): Promise<RevocationApp> => {
         synchronize: true,
       }),
       AuthModule,
+      UserAdministrationModule,
       DevicesModule,
       SupportRequestsModule,
       RemoteSessionsModule,

@@ -284,10 +284,17 @@ export class RemoteSessionLifecycleService
    * esperar a ninguna gracia.
    *
    * Cuando la revocacion la hizo una operacion del backend (desactivar o
-   * re-enrolar un dispositivo), las sesiones ya se cerraron dentro de su misma
-   * transaccion y aqui no se encuentra ninguna viva: no se escribe nada. Lo que
-   * cubre este camino es la revocacion DETECTADA al revalidar (un tecnico o un
-   * dispositivo desactivado por fuera del backend), donde no habia transaccion.
+   * re-enrolar un dispositivo, desactivar o reactivar un usuario), las sesiones
+   * ya se cerraron dentro de su misma transaccion y aqui no se encuentra
+   * ninguna viva: no se escribe nada. Lo que cubre este camino es la revocacion
+   * DETECTADA al revalidar (un tecnico o un dispositivo desactivado por fuera
+   * del backend), donde no habia transaccion.
+   *
+   * Solo se cierran las sesiones creadas hasta el momento de la revocacion, y
+   * ese limite se conserva en los reintentos: una sesion creada despues (un
+   * tecnico reactivado que inicio sesion de nuevo, un dispositivo con su
+   * credencial nueva) nacio con una autorizacion legitima y no es de esta
+   * revocacion.
    *
    * Si PostgreSQL falla se reintenta. Mientras tanto la sesion no da acceso a
    * nadie: los sockets de la identidad ya se cerraron y el signaling la
@@ -300,18 +307,21 @@ export class RemoteSessionLifecycleService
         ? { deviceId: id }
         : { technicianId: id };
 
-    void this.closeSessionsOfRevoked(kind, owner);
+    void this.closeSessionsOfRevoked(kind, owner, new Date());
   }
 
   private async closeSessionsOfRevoked(
     kind: RevocableIdentityKind,
     owner: RemoteSessionParticipant,
+    revokedAt: Date,
   ): Promise<void> {
     if (this.destroyed) return;
 
     try {
-      const closed =
-        await this.remoteSessionsService.closeLiveSessionsOf(owner);
+      const closed = await this.remoteSessionsService.closeLiveSessionsOf(
+        owner,
+        revokedAt,
+      );
 
       for (const session of closed)
         this.logger.warn(
@@ -324,7 +334,7 @@ export class RemoteSessionLifecycleService
       );
 
       const handle = setTimeout(
-        () => void this.closeSessionsOfRevoked(kind, owner),
+        () => void this.closeSessionsOfRevoked(kind, owner, revokedAt),
         REMOTE_SESSION_EVALUATION_RETRY_MS,
       );
       handle.unref?.();
