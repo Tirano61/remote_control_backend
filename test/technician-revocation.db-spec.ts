@@ -228,6 +228,8 @@ describe('desactivacion administrativa de tecnicos (PostgreSQL + Socket.IO)', ()
       });
 
     restorers.push(() => spy.mockRestore());
+    // Si la prueba falla con la transaccion retenida, se libera al terminar.
+    restorers.push(() => gate.resolve());
 
     return { reached: reached.promise, release: () => gate.resolve() };
   };
@@ -1021,6 +1023,7 @@ describe('desactivacion administrativa de tecnicos (PostgreSQL + Socket.IO)', ()
           return realSave.apply(service, args) as Promise<unknown>;
         });
       restorers.push(() => save.mockRestore());
+      restorers.push(() => gate.resolve());
 
       const created = request(rc.http)
         .post('/remote-sessions')

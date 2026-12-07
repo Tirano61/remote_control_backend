@@ -355,8 +355,13 @@ describe('revocacion frente a operaciones en vuelo (PostgreSQL + Socket.IO)', ()
       .set('Authorization', `Bearer ${admin.token}`)
       .send(body);
 
+  // `.then` envia la peticion YA. Supertest no envia nada hasta que alguien
+  // espera la peticion: sin esto, una carrera que la lanza y despues espera a
+  // que llegue al lock de PostgreSQL (`waitForLockWaiters`) nunca la veria.
   const deactivateDevice = (admin: Technician, deviceId: string) =>
-    patchDevice(admin, deviceId, { isActive: false }).expect(200);
+    patchDevice(admin, deviceId, { isActive: false })
+      .expect(200)
+      .then((response) => response);
 
   /** Desactivacion por fuera del backend: no existe ninguna operacion propia. */
   const deactivateUserBySql = (userId: string) =>
@@ -861,7 +866,9 @@ describe('revocacion frente a operaciones en vuelo (PostgreSQL + Socket.IO)', ()
             request(rc.http)
               .post(`/remote-sessions/${scenario.sessionId}/close`)
               .set('Authorization', `Bearer ${scenario.technician.token}`)
-              .expect(200);
+              .expect(200)
+              // Enviada ya, igual que `deactivateDevice`.
+              .then((response) => response);
 
           let first: Promise<unknown>;
           let second: Promise<unknown>;
@@ -965,6 +972,10 @@ describe('revocacion frente a operaciones en vuelo (PostgreSQL + Socket.IO)', ()
             return realSave.apply(service, args) as Promise<unknown>;
           });
         restorers.push(() => save.mockRestore());
+        // Si la prueba falla con la creacion retenida, se libera al terminar:
+        // si no, su transaccion queda abierta con locks tomados y bloquea a
+        // las pruebas siguientes.
+        restorers.push(() => gate.resolve());
 
         const created = request(rc.http)
           .post('/remote-sessions')
