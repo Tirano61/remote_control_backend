@@ -4,12 +4,15 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
   EntityManager,
+  FindOptionsWhere,
   In,
+  LessThanOrEqual,
   QueryFailedError,
   Repository,
 } from 'typeorm';
@@ -201,6 +204,21 @@ export class RemoteSessionsService {
     // `ACCEPTED` y crear la sesion justo mientras la tablet cancela, dejando
     // una solicitud CANCELLED con una sesion CONNECTING.
     const created = await this.dataSource.transaction(async (manager) => {
+      // Punto de serializacion con la DESACTIVACION del tecnico
+      // (`PATCH /auth/users/:id`), que bloquea esta misma fila con
+      // `FOR NO KEY UPDATE`. Con `FOR SHARE`, igual que el dispositivo mas
+      // abajo:
+      //
+      // - si la desactivacion llego antes, aqui se espera a su commit y se lee
+      //   `isActive = false` (o una generacion de token posterior) -> 401;
+      // - si esta creacion llego antes, la desactivacion espera a este commit
+      //   y despues VE la sesion nueva y la cierra con SYSTEM.
+      //
+      // Va PRIMERO, antes que la solicitud: la desactivacion bloquea el usuario
+      // y despues las sesiones y las solicitudes de ese tecnico, asi que esperar
+      // al usuario sin tener nada bloqueado es lo que impide un ciclo.
+      await this.lockActiveTechnicianOrFail(manager, user);
+
       const supportRequest = await this.lockOwnedByTechnicianOrFail(
         manager,
         supportRequestId,
@@ -631,6 +649,12 @@ export class RemoteSessionsService {
    * normal es que haya como mucho una (indices unicos parciales); se recorren
    * todas por robustez.
    *
+   * `createdUpTo` limita el cierre a las sesiones creadas hasta ese instante.
+   * Lo usa la revocacion DETECTADA, que cierra en su propia transaccion (y la
+   * reintenta) despues de la revocacion: una sesion creada mas tarde, por
+   * ejemplo por un tecnico reactivado que volvio a iniciar sesion, es legitima
+   * y no se toca. `createdAt` lo escribe Node, el mismo reloj que el limite.
+   *
    * No avisa a nadie: la transaccion todavia puede deshacerse. Quien llama
    * avisa con `announceSystemClosures` DESPUES del commit.
    */
@@ -638,9 +662,16 @@ export class RemoteSessionsService {
     manager: EntityManager,
     owner: RemoteSessionParticipant,
     endedAt: Date,
+    createdUpTo?: Date,
   ): Promise<RemoteSession[]> {
+    const where: FindOptionsWhere<RemoteSession> = {
+      ...owner,
+      status: In([...ACTIVE_REMOTE_SESSION_STATUSES]),
+      ...(createdUpTo ? { createdAt: LessThanOrEqual(createdUpTo) } : {}),
+    };
+
     const live = await manager.find(RemoteSession, {
-      where: { ...owner, status: In([...ACTIVE_REMOTE_SESSION_STATUSES]) },
+      where,
       lock: { mode: 'pessimistic_write' },
       order: { createdAt: 'ASC' },
     });
@@ -691,12 +722,14 @@ export class RemoteSessionsService {
    * inactivo).
    *
    * Devuelve las sesiones cerradas; ninguna si ya estaban cerradas.
+   * `createdUpTo`: ver `closeLiveSessionsWithin`.
    */
   async closeLiveSessionsOf(
     owner: RemoteSessionParticipant,
+    createdUpTo?: Date,
   ): Promise<RemoteSession[]> {
     const closed = await this.dataSource.transaction((manager) =>
-      this.closeLiveSessionsWithin(manager, owner, new Date()),
+      this.closeLiveSessionsWithin(manager, owner, new Date(), createdUpTo),
     );
 
     this.announceSystemClosures(closed);
@@ -989,6 +1022,37 @@ export class RemoteSessionsService {
     remoteSession.technician = technician;
 
     return remoteSession;
+  }
+
+  /**
+   * Bloquea con `FOR SHARE` la fila del tecnico autenticado y comprueba que
+   * SIGUE autorizado: activo y con la misma generacion de token con la que
+   * autentico esta peticion.
+   *
+   * La estrategia JWT ya lo comprobo, pero antes de este lock: entre aquella
+   * lectura y este punto una desactivacion pudo confirmarse. Aqui la lectura es
+   * posterior a cualquier desactivacion que haya ganado el lock, asi que una
+   * peticion autenticada antes no abre una sesion despues. Responde igual que
+   * la estrategia (`401`): la identidad ya no autentica.
+   *
+   * Sin `FOR UPDATE`: dos creaciones del mismo tecnico no se esperan entre si
+   * por esto (de eso se ocupa el indice unico parcial), y las claves foraneas
+   * hacia `users` (`FOR KEY SHARE`) tampoco.
+   */
+  private async lockActiveTechnicianOrFail(
+    manager: EntityManager,
+    user: User,
+  ): Promise<void> {
+    const current = await manager.findOne(User, {
+      where: { id: user.id },
+      lock: { mode: 'pessimistic_read' },
+    });
+
+    if (!current?.isActive)
+      throw new UnauthorizedException('User is inactive, talk with an admin');
+
+    if (current.tokenVersion !== user.tokenVersion)
+      throw new UnauthorizedException('Token not valid');
   }
 
   /**
