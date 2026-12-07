@@ -74,6 +74,12 @@ export interface TechnicianSocketContext {
   userId: string;
   roles: ValidRoles[];
   /**
+   * Generacion del User JWT del handshake (`User.tokenVersion`). La
+   * revalidacion de cada mensaje la exige igual que REST: un socket abierto con
+   * un token anterior a un cambio de `isActive` no sigue autorizado.
+   */
+  tokenVersion: number;
+  /**
    * Sello de `IdentityRevocationService` tomado ANTES de leer el usuario de
    * PostgreSQL. Si el tecnico se revoca despues, este socket deja de ser
    * admisible aunque su lectura dijera `isActive = true`.
@@ -128,12 +134,10 @@ type TechnicianNamespace = Namespace<
  * termina su sesion viva con `endedBy: SYSTEM`. Un handshake o un join en vuelo
  * que habian leido el estado anterior quedan rechazados por la barrera.
  *
- * LIMITACION: hoy no existe ninguna operacion del backend que desactive a un
- * usuario (ni endpoint ni script), asi que nadie levanta la barrera en el
- * momento de la desactivacion. Un tecnico desactivado por fuera (SQL) pierde
- * REST de inmediato y realtime en su siguiente join o mensaje de signaling;
- * mientras no envie nada, su socket sigue abierto y recibiendo los avisos de
- * `technicians:all`. Ver `docs/REALTIME.md`, "Technician deactivation".
+ * La desactivacion administrativa (`PATCH /auth/users/:id`) revoca al
+ * tecnico en el momento de confirmarse, por esta misma barrera: no espera a su
+ * siguiente mensaje. La revalidacion sigue cubriendo los cambios hechos por
+ * fuera del backend (SQL). Ver `docs/REALTIME.md`, "Technician deactivation".
  */
 @WebSocketGateway({ namespace: TECHNICIANS_NAMESPACE })
 export class TechniciansGateway
@@ -327,7 +331,7 @@ export class TechniciansGateway
     return {
       participant: SignalingParticipant.TECHNICIAN,
       id: context.userId,
-      revalidate: () => this.revalidate(context.userId),
+      revalidate: () => this.revalidate(context.userId, context.tokenVersion),
       isCurrent: () =>
         !client.disconnected &&
         this.isAdmissible(context.userId, context.admittedAt),
@@ -344,17 +348,24 @@ export class TechniciansGateway
 
   /**
    * Estado ACTUAL del tecnico en PostgreSQL, con las mismas reglas que el
-   * handshake: usuario existente, `isActive` y rol de tecnico.
+   * handshake: usuario existente, `isActive`, generacion del token y rol de
+   * tecnico.
    *
    * Si ya no cumple, se revoca su identidad: no basta con rechazar este
    * mensaje, porque sus otros sockets y su sesion viva dependen de la misma
    * autorizacion. Un fallo de la base de datos no es un rechazo y sale tal cual.
    */
-  private async revalidate(userId: string): Promise<boolean> {
+  private async revalidate(
+    userId: string,
+    tokenVersion: number,
+  ): Promise<boolean> {
     let user: User;
 
     try {
-      user = await this.authService.validateJwtPayload({ id: userId });
+      user = await this.authService.validateJwtPayload({
+        id: userId,
+        tokenVersion,
+      });
     } catch (error) {
       if (!(error instanceof UnauthorizedException)) throw error;
 
@@ -397,7 +408,11 @@ export class TechniciansGateway
 
     if (!this.isTechnician(user)) throw new Error(UNAUTHORIZED_REASON);
 
-    return { userId: user.id, roles: user.roles };
+    return {
+      userId: user.id,
+      roles: user.roles,
+      tokenVersion: user.tokenVersion,
+    };
   }
 
   /** Los roles se leen del usuario recien consultado, no del token. */

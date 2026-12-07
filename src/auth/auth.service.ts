@@ -32,11 +32,9 @@ export class AuthService {
 
       await this.userRepository.save( user );
 
-      delete (user as any).password;
-      
       return {
-        ...user,
-        token: this.getJwtToken({ id: user.id })
+        ...this.toPublicUser( user ),
+        token: this.signFor( user )
       };
       
     } catch (error) {
@@ -50,7 +48,7 @@ export class AuthService {
 
     const user = await this.userRepository.findOne({
       where: { email },
-      select: { id: true, email: true, password: true, fullName: true, roles: true, isActive: true }
+      select: { id: true, email: true, password: true, fullName: true, roles: true, isActive: true, tokenVersion: true }
     });
 
     if( !user )
@@ -62,18 +60,16 @@ export class AuthService {
     if( !user.isActive )
       throw new UnauthorizedException('User is inactive, talk with an admin');
 
-    delete (user as any).password;
-
     return {
-      ...user,
-      token: this.getJwtToken({ id: user.id })
+      ...this.toPublicUser( user ),
+      token: this.signFor( user )
     };
   }
 
   checkAuthStatus(user: User){
     return {
-      ...user,
-      token: this.getJwtToken({ id: user.id })
+      ...this.toPublicUser( user ),
+      token: this.signFor( user )
     };
   }
 
@@ -83,6 +79,10 @@ export class AuthService {
    * Es la única fuente de verdad de "este token identifica a un usuario válido":
    * la usan tanto la estrategia de Passport (HTTP) como la autenticación del
    * socket del técnico, así que las reglas no se duplican entre transportes.
+   *
+   * La generación del token tiene que ser la vigente de la cuenta: cada cambio
+   * de `isActive` hecho por `PATCH /auth/users/:id` la incrementa, así que un
+   * token anterior a una desactivación no revive al reactivar la cuenta.
    */
   async validateJwtPayload( payload: JWTPayloadInterface ): Promise<User> {
 
@@ -94,6 +94,11 @@ export class AuthService {
 
     if( !user.isActive )
       throw new UnauthorizedException('User is inactive, talk with an admin ');
+
+    // Sin el campo, generacion 0: la de toda cuenta cuyo `isActive` nunca
+    // cambio por la API (y la de los tokens firmados antes de que existiera).
+    if( ( payload.tokenVersion ?? 0 ) !== ( user.tokenVersion ?? 0 ) )
+      throw new UnauthorizedException('Token not valid');
 
     return user;
   }
@@ -118,9 +123,25 @@ export class AuthService {
     return this.validateJwtPayload( payload );
   }
 
-  private getJwtToken(payload: JWTPayloadInterface){
-    const token = this.jwtService.sign( payload );
-    return token;
+  /** User JWT de la cuenta, con su generación vigente. */
+  private signFor( user: Pick<User, 'id' | 'tokenVersion'> ): string {
+    const payload: JWTPayloadInterface = {
+      id: user.id,
+      tokenVersion: user.tokenVersion ?? 0,
+    };
+
+    return this.jwtService.sign( payload );
+  }
+
+  /**
+   * Representación del usuario en las respuestas de `/auth`: sin el hash de la
+   * contraseña ni la generación de sus tokens.
+   */
+  private toPublicUser( user: User ) {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { password, tokenVersion, ...publicUser } = user;
+
+    return publicUser;
   }
 
   private handleDBError(error: any): never {
