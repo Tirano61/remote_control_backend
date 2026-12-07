@@ -511,7 +511,8 @@ describe('RemoteSessionsService', () => {
         // Igual con el tecnico (FOR SHARE): es la fila tal como esta ahora en
         // la base, no el usuario que autentico la peticion.
         if (entity === User) {
-          if (options.lock) lockedRows.push(`User:${options.where.id as string}`);
+          if (options.lock)
+            lockedRows.push(`User:${options.where.id as string}`);
 
           return technicians[options.where.id as string] ?? null;
         }

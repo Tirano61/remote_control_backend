@@ -92,7 +92,11 @@ describe('UserAdministrationService', () => {
   const manager = {
     createQueryBuilder: (entity?: unknown) => {
       if (entity === User) {
-        const query: LockQuery = { ids: [], orderBy: undefined, lock: undefined };
+        const query: LockQuery = {
+          ids: [],
+          orderBy: undefined,
+          lock: undefined,
+        };
         lockQueries.push(query);
 
         const builder = {
@@ -225,7 +229,10 @@ describe('UserAdministrationService', () => {
       expect(announceSystemClosures).toHaveBeenCalledWith([session]);
 
       // Primero el aviso (aun llega al tecnico), despues la barrera.
-      expect(order).toEqual(['announce:1', `revoke:${TECHNICIAN}:${technician.id}`]);
+      expect(order).toEqual([
+        'announce:1',
+        `revoke:${TECHNICIAN}:${technician.id}`,
+      ]);
       expect(
         revocation.isAdmissible(TECHNICIAN, technician.id, stampBefore),
       ).toBe(false);
@@ -250,7 +257,10 @@ describe('UserAdministrationService', () => {
       await service.update(technician.id, { isActive: false }, actor());
 
       expect(announceSystemClosures).toHaveBeenCalledWith(sessions);
-      expect(order).toEqual(['announce:2', `revoke:${TECHNICIAN}:${technician.id}`]);
+      expect(order).toEqual([
+        'announce:2',
+        `revoke:${TECHNICIAN}:${technician.id}`,
+      ]);
     });
 
     it('nunca devuelve el hash ni la generacion de tokens', async () => {
@@ -400,7 +410,10 @@ describe('UserAdministrationService', () => {
       // Una por la desactivacion, otra por la reactivacion: ni el token de
       // antes de desactivar ni ninguno intermedio vuelve a valer.
       expect(stored.tokenVersion).toBe(2);
-      expect(order).toEqual(['announce:0', `revoke:${TECHNICIAN}:${technician.id}`]);
+      expect(order).toEqual([
+        'announce:0',
+        `revoke:${TECHNICIAN}:${technician.id}`,
+      ]);
     });
 
     it('reactivar una cuenta ya activa no escribe, no cierra y no revoca', async () => {

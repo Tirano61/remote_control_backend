@@ -50,7 +50,8 @@ class FakeUserAuthGuard implements CanActivate {
       .switchToHttp()
       .getRequest<{ headers: Record<string, string>; user?: User }>();
 
-    const user = tokens[(req.headers.authorization ?? '').replace('Bearer ', '')];
+    const user =
+      tokens[(req.headers.authorization ?? '').replace('Bearer ', '')];
 
     if (!user) throw new UnauthorizedException('Token not valid');
 

@@ -117,7 +117,8 @@ export class UserAdministrationService {
         const locked = await this.lockAccounts(manager, [id, actor.id]);
         const target = locked.find((user) => user.id === id);
 
-        if (!target) throw new NotFoundException(`User with id ${id} not found`);
+        if (!target)
+          throw new NotFoundException(`User with id ${id} not found`);
 
         this.assertActorStillAdmin(
           locked.find((user) => user.id === actor.id),
