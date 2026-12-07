@@ -168,6 +168,10 @@
                   "  pm.test('The created user has an id', function () {",
                   "    pm.expect(body.id).to.be.a('string').and.to.not.be.empty;",
                   "  });",
+                  "",
+                  "  // Target of Deactivate user / Reactivate user. Never the logged-in admin:",
+                  "  // an admin cannot deactivate itself (409 USER_SELF_DEACTIVATION).",
+                  "  pm.environment.set('managedUserId', body.id);",
                   "}"
                 ]
               }
@@ -197,10 +201,144 @@
                 "register"
               ]
             },
-            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nThe `token` in the response belongs to the CREATED user, not to the admin who\nmade the call, so this request deliberately does not overwrite {{userToken}}.\n\nThe password in the body is a throwaway example value for local testing.",
+            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nThe `token` in the response belongs to the CREATED user, not to the admin who\nmade the call, so this request deliberately does not overwrite {{userToken}}.\n\nThe password in the body is a throwaway example value for local testing.\n\nThe id of the created user is stored in {{managedUserId}}, which Deactivate user\nand Reactivate user act on.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"tecnico@example.com\",\n  \"password\": \"Abc12345\",\n  \"fullName\": \"Ana Torres\",\n  \"roles\": [\n    \"tecnico\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Deactivate user",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('The account is inactive', function () {",
+                  "    pm.expect(body.isActive).to.eql(false);",
+                  "  });",
+                  "",
+                  "  pm.test('No password, token or token data is returned', function () {",
+                  "    pm.expect(body).to.not.have.property('password');",
+                  "    pm.expect(body).to.not.have.property('token');",
+                  "    pm.expect(body).to.not.have.property('tokenVersion');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/users/{{managedUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "users",
+                "{{managedUserId}}"
+              ]
+            },
+            "description": "Administrative deactivation. Requires an admin token: tecnico, sales and user get 403.\nActs on {{managedUserId}} (the user created by Register user), never on the\nlogged-in admin: deactivating your own account answers 409 USER_SELF_DEACTIVATION.\n\nIt is a revocation. When it answers 200: the account is inactive, every token\nissued to it is invalid for good, its live remote session (if any) is CLOSED with\nendedBy SYSTEM and its support request COMPLETED, both sides received\nremote-session:closed, and its /technicians sockets were force-closed.\n\n500 with code USER_REVOCATION_INCOMPLETE means the change was saved but part of the\nrealtime revocation failed: send the same request again.\n\nDo not point it at the technician whose token runs the rest of this collection.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isActive\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reactivate user",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('The account is active', function () {",
+                  "    pm.expect(body.isActive).to.eql(true);",
+                  "  });",
+                  "",
+                  "  pm.test('No password, token or token data is returned', function () {",
+                  "    pm.expect(body).to.not.have.property('password');",
+                  "    pm.expect(body).to.not.have.property('token');",
+                  "    pm.expect(body).to.not.have.property('tokenVersion');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/users/{{managedUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "users",
+                "{{managedUserId}}"
+              ]
+            },
+            "description": "Administrative reactivation of {{managedUserId}}. Requires an admin token.\n\nNothing from before comes back: tokens issued before the deactivation stay\ninvalid (the user has to log in again), closed sessions stay CLOSED and a new\nassistance needs a new support request accepted on the tablet.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isActive\": true\n}",
               "options": {
                 "raw": {
                   "language": "json"
