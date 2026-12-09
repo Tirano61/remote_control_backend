@@ -584,7 +584,10 @@ established: the client gets a `connect_error` with the generic message
 The checks are:
 
 1. the same ones the HTTP strategy applies — signature and expiry, the user
-   exists, and the user is `isActive`. An inactive user is rejected;
+   exists, the user is `isActive`, and the token was issued after the last
+   deactivation/reactivation of the account (see
+   [Technician deactivation](#technician-deactivation)). An inactive user, or a
+   token from before such a change, is rejected;
 2. the user was not revoked while those checks were running (see
    [Revocation](#revocation));
 3. the user holds at least one of the namespace roles, read from the freshly
@@ -669,55 +672,74 @@ takeover mode.
 
 ## Technician deactivation
 
-Roles and `isActive` are verified when the socket is opened **and again, against
-PostgreSQL, on every `remote-session:join` and every `webrtc:*` message**.
-
-When that re-validation finds the user inactive, deleted, or without the
-`admin`/`tecnico` role, the backend revokes the technician:
-
-* the message is refused with `UNAUTHORIZED`;
-* **every** socket of that user on `/technicians` is closed (reason
-  `io server disconnect`), not only the one that sent the message;
-* their live remote session, if any, is closed with `endedBy: "SYSTEM"` and
-  its support request becomes `COMPLETED`; the tablet receives
-  `remote-session:closed`;
-* a join or a message of another tab that was in flight is refused too;
-* a new handshake answers `Unauthorized`, and their REST calls answer `401`.
-
-**Scope today.** The backend has no operation that deactivates a user or
-changes its roles: no endpoint and no script (`bootstrap:admin` and
-`reset:admin-password` never touch `isActive` or roles). A technician can only be
-deactivated outside the backend (directly in PostgreSQL), so nothing tells the
-backend at that moment. The revocation happens **at the technician's next
-realtime operation** that reads PostgreSQL after the change. Until then:
-
-* REST is already refused (`401`);
-* the open socket stays connected and keeps receiving the events of
-  `technicians:all` and of its personal room (`support-request:queue-updated`,
-  `device:presence-updated`, `support-request:updated`,
-  `remote-session:active`, `remote-session:closed`). They carry only ids;
-  reading anything behind them requires REST, which is refused;
-* their remote session stays as it is until that operation, until the tablet
-  ends it, or until the automatic close applies.
-
-Closing that gap requires a formal deactivation operation. Proposed contract, not
-implemented:
+An `admin` deactivates a technician with `PATCH /auth/users/:id`
+(`{ "isActive": false }`, see [ENDPOINTS.md](ENDPOINTS.md#patch-authusersid)).
+It is a revocation, confirmed **before** the request answers `200`:
 
 ```text
-PATCH /auth/users/:id      @Auth(ValidRoles.admin)
-body  { "isActive": false }            only field accepted
-
-In one transaction: users.isActive = false, and close with endedBy SYSTEM the
-live remote session whose technicianId is that user (session CLOSED +
-support request COMPLETED). After the commit: remote-session:closed to both
-sides, then revoke the technician in the realtime layer (same mechanism the
-re-validation already uses), which closes all their sockets and refuses any
-in-flight handshake, join or signaling message.
-200 when done; 404 unknown user; 409 when an admin tries to deactivate itself.
+1. transaction  lock the user row (and the calling admin's row), FOR NO KEY UPDATE
+                write isActive = false, advance the account's token generation
+                close the user's live sessions: CLOSED + endedBy SYSTEM,
+                support request COMPLETED
+2. commit
+3. same tick    remote-session:closed { endedBy: "SYSTEM" } to both sides
+                raise the revocation barrier for that user
+                close every /technicians socket of the user
+4. 200          the HTTP response
 ```
 
-With it, a technician deactivation would be confirmed exactly like a device
-deactivation (see [Revocation](#revocation)).
+What `remote_control_web` sees on every open tab of that user, in this order:
+
+1. `remote-session:closed` with `endedBy: "SYSTEM"` if a session was live;
+2. a `disconnect` with reason `io server disconnect`.
+
+Then every reconnection attempt fails with `connect_error` `Unauthorized`, and
+every REST call answers `401`. The web app must treat it as a logout and keep
+FINALIZAR irreversible: the closed session never comes back.
+
+What `remote_control_device` sees: the existing `remote-session:closed` with
+`endedBy: "SYSTEM"`, exactly as for any SYSTEM close. Its own socket stays
+connected and the device stays `ONLINE`; nothing else changes for the tablet.
+It must stop capture and remote control on that event, as it already does (see
+[WebRTC is not cut by this event alone](#webrtc-is-not-cut-by-this-event-alone)).
+
+From the `200` on, for that user:
+
+* no handshake completes, including handshakes that had already read the user
+  as active;
+* no socket stays connected, including a socket that finished its handshake but
+  was still entering its rooms;
+* no `remote-session:join`, `webrtc:offer`, `webrtc:answer` or
+  `webrtc:ice-candidate` is accepted or relayed, including messages that were
+  already in flight and had already read the session as live;
+* no remote session of the user is `CONNECTING` or `ACTIVE`, and
+  `POST /remote-sessions` cannot create one (a creation in progress waits for
+  the deactivation and answers `401`, or, if it committed first, its session is
+  closed by the deactivation);
+* no `technicians:all` or personal event reaches the user, because none of
+  their sockets exists any more.
+
+Other technicians and other devices are not affected.
+
+**Reactivation** (`isActive: true`) does not restore anything. The token
+generation advances again, so every token issued before the deactivation is
+refused by the handshake (and by REST) even though the account is active: the
+user has to log in and connect with the new token. Closed sessions stay
+`CLOSED`; a new assistance needs a new support request accepted on the tablet.
+
+**Changes made outside the backend.** Roles and `isActive` are also verified
+when the socket is opened **and again, against PostgreSQL, on every
+`remote-session:join` and every `webrtc:*` message**. If a user is deactivated
+directly in PostgreSQL (not supported, but possible), or loses the
+`admin`/`tecnico` role that way, nothing tells the backend at that moment: REST
+is refused at once, and the realtime revocation happens at the user's next
+join or signaling message. That re-validation then revokes the user exactly as
+above (all sockets closed, live session closed with `SYSTEM`, in-flight
+operations refused). Until it happens, an already open socket stays connected
+and keeps receiving the events of `technicians:all` and of its personal room;
+they carry only ids, and reading anything behind them requires REST, which is
+refused. A later `PATCH /auth/users/:id` (deactivating again, or reactivating)
+also sweeps whatever was left.
 
 ## Events received by remote_control_web
 
@@ -1425,8 +1447,9 @@ time:
    `UNAUTHORIZED`:
    * a tablet: the device exists, is `isActive`, and the credential the socket
      authenticated with is still the device's current one;
-   * a technician: the user exists, is `isActive` and still has the `admin` or
-     `tecnico` role;
+   * a technician: the user exists, is `isActive`, the socket's token is still
+     of the account's current generation (no deactivation/reactivation since
+     the handshake) and the user still has the `admin` or `tecnico` role;
 4. the identity must not have been revoked while 2 and 3 were being read, and
    the socket must still be connected and joined to that session → otherwise
    `UNAUTHORIZED` (or `NOT_JOINED` if it switched sessions meanwhile). This last
@@ -1457,7 +1480,7 @@ NOT_JOINED       The socket has not joined that RemoteSession, or it is joined
 UNAUTHORIZED     The session does not exist, is CLOSED, or belongs to another
                  device/technician; or the identity of the socket is no longer
                  authorized (device deactivated or re-enrolled, technician
-                 inactive or without a technician role). The cases are
+                 deactivated, inactive or without a technician role). The cases are
                  indistinguishable on purpose. Also returned if the socket
                  somehow carries no identity. After a revocation the socket is
                  usually closed by the server as well, so the ACK may never
@@ -1481,7 +1504,8 @@ acknowledgement never hangs.
 What happens when the backend withdraws the authorization of an identity that
 may be connected: a **device** (`PATCH /devices/:id` with `isActive: false`, or
 a re-enrollment through `POST /device-enrollment/activate`) or a **technician**
-(found inactive or without a technician role by the re-validation; see
+(`PATCH /auth/users/:id` with `isActive: false` or a reactivation, or found
+inactive or without a technician role by the re-validation; see
 [Technician deactivation](#technician-deactivation)).
 
 ## The property
@@ -1516,12 +1540,24 @@ transaction fails (step 1 or 2), nothing happened: the device keeps its state,
 its sessions stay live, no socket is closed and no barrier is raised; the
 request answers `500` and can be retried.
 
-For a technician (today, only through the re-validation): the change is already
-committed in PostgreSQL by whoever made it; the backend raises the barrier and
-closes every socket of the user at once, then closes their live session in its
-own transaction (retried every 15 s if PostgreSQL fails; meanwhile the session
-grants nothing to anybody, and the absence of the technician would close it at
-the end of the grace period anyway).
+For a technician deactivated through `PATCH /auth/users/:id`: the same four
+steps, on the user row (see
+[Technician deactivation](#technician-deactivation)). The revocation is
+confirmed when step 3 ends, before the `200`. If the transaction fails nothing
+happened and the request answers `500`. If the transaction committed but a step
+of the barrier failed (closing the sockets, for example), the request answers
+`500` with `code: USER_REVOCATION_INCOMPLETE` instead of `200`: the barrier
+itself is already up (it cannot fail), and repeating the request runs every
+step again.
+
+For a technician found by the re-validation (changed outside the backend): the
+change is already committed in PostgreSQL by whoever made it; the backend raises
+the barrier and closes every socket of the user at once, then closes their live
+sessions created up to that moment in its own transaction (retried every 15 s
+if PostgreSQL fails, always with that same cut-off, so a session created later
+by the same user after a legitimate reactivation is never touched; meanwhile
+the old session grants nothing to anybody, and the absence of the technician
+would close it at the end of the grace period anyway).
 
 ## Why closing the sockets was not enough (audit C1)
 
@@ -1601,17 +1637,27 @@ authorized it from the previous installation. A new support request is needed.
   support request's `closedAt` are the winner's, and only the winner emits. A
   device close that loses against its own deactivation answers `200` (it got
   the lock before the commit) or `401` (its Device JWT no longer authenticates).
-* **Session creation.** `POST /remote-sessions` locks the device row with
-  `FOR SHARE` and checks `isActive`: it serializes with the revocation's
-  `FOR NO KEY UPDATE`. Revocation first → `409`; creation first → the
-  revocation sees the new session and closes it.
-* **Lock order** is always device → remote session → support request in the
-  revocation, remote session → support request in the closes, and support
-  request → device (shared) in the creation. A creation never waits on the
-  device while holding the support request of a live session (it answers `409`
-  before reaching that point), so the orders cannot form a cycle. If PostgreSQL
-  ever reported a deadlock, the aborted transaction would leave nothing half
-  done and the request would answer `500`.
+* **Session creation.** `POST /remote-sessions` first locks the technician's
+  user row with `FOR SHARE` and checks `isActive` and the token generation, and
+  later locks the device row with `FOR SHARE` and checks `isActive`: each
+  serializes with the corresponding revocation's `FOR NO KEY UPDATE`.
+  Technician deactivation first → `401`; device revocation first → `409`;
+  creation first → the revocation sees the new session and closes it.
+* **Lock order** is device → remote session → support request in the device
+  revocation, user (+ calling admin, in id order) → remote session → support
+  request in the technician deactivation, remote session → support request in
+  the closes, and user (shared) → support request → device (shared) in the
+  creation. The creation takes the user lock while holding nothing; it never
+  waits on the device while holding the support request of a live session (it
+  answers `409` before reaching that point), so the orders cannot form a cycle.
+  If PostgreSQL ever reported a deadlock, the aborted transaction would leave
+  nothing half done and the request would answer `500`.
+* **Two deactivations at once.** Two admins deactivating the same technician:
+  the second waits for the first's row lock, then finds the account already
+  inactive; both answer `200`, the account is written once and each session is
+  closed once. Two admins deactivating *each other*: the second one re-reads
+  its own row, finds itself inactive and answers `401`, so an active admin
+  always remains.
 * **Idempotency.** Revoking an identity that has nothing left changes nothing
   and emits nothing.
 
@@ -1628,6 +1674,20 @@ deactivated in PostgreSQL, rollback on a PostgreSQL failure, historical sessions
 other devices, and a new assistance after reactivation. Unit tests cover the
 barrier and `SignalingService` around every `await`.
 
+Technician deactivation through `PATCH /auth/users/:id`
+(`test/technician-revocation.db-spec.ts`): a handshake held after reading the
+active user, one whose read happens while the deactivation transaction is open
+but not committed, one whose socket is held before entering its rooms, a burst
+of 25 handshakes; a join, offer, answer or ICE held after reading the live
+session; FINALIZAR, the automatic SYSTEM close and a second deactivation held
+on a real row lock; a session creation held on either side of the user lock;
+rollback on a PostgreSQL failure; a failure after the commit; an `ACTIVE` and a
+`CONNECTING` session, two tabs, historical sessions, other technicians and
+devices, login, the token from before the deactivation after a reactivation,
+and a new assistance afterwards. After every `200` the test checks that no old
+socket can signal, no session is live, REST refuses the user, no session can be
+created, the tablet received the close and is still `ONLINE`.
+
 ## Limitations
 
 * **One backend instance.** The barrier lives in the memory of the process,
@@ -1637,14 +1697,24 @@ barrier and `SignalingService` around every `await`.
   would drop, but a handshake in flight in B could complete, and B would not
   close its sockets until then. Several instances need the revocation broadcast
   between them (shared Socket.IO adapter, or PostgreSQL `LISTEN/NOTIFY`).
-* **Technicians are revoked lazily**, at their next realtime operation, because
-  there is no deactivation operation in the backend. See
-  [Technician deactivation](#technician-deactivation).
-* **Out-of-band device changes** (editing `devices` or `device_credentials`
-  directly in PostgreSQL) are handled the same lazy way: the next join or
-  message of a socket finds the device inactive (the whole device is revoked,
-  and its session closed) or its credential replaced (only that socket is
-  closed). Supported revocations are `PATCH /devices/:id` and the enrollment.
+  The same applies to `PATCH /auth/users/:id`: its `200` means the revocation
+  is complete in the instance that served it. What does not depend on the
+  instance is enforced through PostgreSQL everywhere at once: REST, login and
+  new handshakes refuse the user (they re-read `isActive` and the token
+  generation), session creation is serialized on the user row, and the live
+  sessions are already `CLOSED` when the `200` is sent.
+* **Out-of-band changes are revoked lazily.** Editing `users`, `devices` or
+  `device_credentials` directly in PostgreSQL tells the backend nothing: the
+  next join or message of a socket finds the user/device inactive (the whole
+  identity is revoked, and its session closed) or a device credential replaced
+  (only that socket is closed). Supported revocations are `PATCH /devices/:id`,
+  the enrollment and `PATCH /auth/users/:id`. Editing `users.tokenVersion` by
+  hand is not supported either.
+* **Support requests of a deactivated technician that have no session**
+  (`ASSIGNED`, or `ACCEPTED` before the session was started) are left as they
+  are, like those of a deactivated device: they grant no access by themselves
+  (the technician cannot authenticate to start a session) and the tablet can
+  cancel them. There is no reassignment.
 * **WebRTC already established** is not cut by the backend: closing the session
   revokes the authorization, the clients must stop capture and control (see
   [WebRTC is not cut by this event alone](#webrtc-is-not-cut-by-this-event-alone)).
@@ -2086,9 +2156,10 @@ Technician and device closes keep their existing behaviour (event only to the
 side that did not close).
 
 A revocation is also a SYSTEM close, without any grace period: deactivating or
-re-enrolling a device closes its live session inside the same transaction, and
-a technician found inactive by the re-validation gets their live session closed
-right away. It uses the same transition, the same row lock and the same events,
+re-enrolling a device, or deactivating a technician through
+`PATCH /auth/users/:id`, closes the live session inside the same transaction,
+and a technician found inactive by the re-validation gets their live session
+closed right away. It uses the same transition, the same row lock and the same events,
 so the race rules above apply unchanged. See [Revocation](#revocation).
 
 ## Delivery limits

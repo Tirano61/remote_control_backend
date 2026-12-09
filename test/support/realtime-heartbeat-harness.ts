@@ -35,6 +35,7 @@ import { DeviceRealtimeService } from '../../src/devices/realtime/device-realtim
 import { DeviceRemoteSessionsController } from '../../src/remote-sessions/device-remote-sessions.controller';
 import { RemoteSession } from '../../src/remote-sessions/entities/remote-session.entity';
 import { RemoteSessionLifecycleService } from '../../src/remote-sessions/lifecycle/remote-session-lifecycle.service';
+import { RemoteSessionHistoryService } from '../../src/remote-sessions/history/remote-session-history.service';
 import { RemoteSessionsController } from '../../src/remote-sessions/remote-sessions.controller';
 import { RemoteSessionsService } from '../../src/remote-sessions/remote-sessions.service';
 import { TechniciansGateway } from '../../src/signaling/gateway/technicians.gateway';
@@ -217,6 +218,12 @@ export const startRealtimeHeartbeatHarness = async (
       // La creacion bloquea el dispositivo (FOR SHARE) y comprueba isActive.
       if (entity === Device) return Promise.resolve(device);
 
+      // Y bloquea al tecnico (FOR SHARE) para comprobar que sigue activo.
+      if (entity === User)
+        return Promise.resolve(
+          (where as { id?: unknown }).id === technician.id ? technician : null,
+        );
+
       const row = rowsOf(entity).find((candidate) => matches(candidate, where));
 
       if (!row) return Promise.resolve(null);
@@ -292,6 +299,8 @@ export const startRealtimeHeartbeatHarness = async (
       DeviceRealtimeService,
       TechnicianRealtimeService,
       RemoteSessionsService,
+      // Lo exige `RemoteSessionsController` (historial); aqui no se usa.
+      RemoteSessionHistoryService,
       RemoteSessionLifecycleService,
       { provide: REMOTE_SESSION_LIFECYCLE_CONFIG, useValue: options.lifecycle },
       DeviceAuthService,

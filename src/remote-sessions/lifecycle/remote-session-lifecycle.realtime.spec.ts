@@ -52,6 +52,7 @@ import { DeviceRemoteSessionsController } from '../device-remote-sessions.contro
 import { RemoteSession } from '../entities/remote-session.entity';
 import { RemoteSessionEndedBy } from '../enums/remote-session-ended-by.enum';
 import { RemoteSessionStatus } from '../enums/remote-session-status.enum';
+import { RemoteSessionHistoryService } from '../history/remote-session-history.service';
 import { RemoteSessionsController } from '../remote-sessions.controller';
 import {
   REMOTE_SESSION_CLOSED_EVENT,
@@ -223,6 +224,12 @@ describe('Cierre automatico de sesiones (Socket.IO + REST)', () => {
     ) => {
       // La creacion bloquea el dispositivo (FOR SHARE) y comprueba isActive.
       if (entity === Device) return Promise.resolve(device);
+
+      // Y bloquea al tecnico (FOR SHARE) para comprobar que sigue activo.
+      if (entity === User)
+        return Promise.resolve(
+          (where as { id?: unknown }).id === technician.id ? technician : null,
+        );
 
       const row = rowsOf(entity).find((candidate) => matches(candidate, where));
 
@@ -425,6 +432,8 @@ describe('Cierre automatico de sesiones (Socket.IO + REST)', () => {
         DeviceRealtimeService,
         TechnicianRealtimeService,
         RemoteSessionsService,
+        // Lo exige `RemoteSessionsController` (historial); aqui no se usa.
+        RemoteSessionHistoryService,
         RemoteSessionLifecycleService,
         { provide: REMOTE_SESSION_LIFECYCLE_CONFIG, useValue: LIFECYCLE },
         DeviceAuthService,

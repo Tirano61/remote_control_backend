@@ -29,6 +29,20 @@ export class User {
 	})
 	roles: ValidRoles[];
 
+	/**
+	 * Generacion de los User JWT de esta cuenta.
+	 *
+	 * Cada token lleva la generacion vigente al firmarse, y un token solo vale
+	 * mientras coincida con esta columna. `PATCH /auth/users/:id` la incrementa
+	 * en cada cambio efectivo de `isActive`, en la misma transaccion: asi un
+	 * token emitido antes de una desactivacion no vuelve a servir aunque la
+	 * cuenta se reactive. Hay que iniciar sesion otra vez.
+	 *
+	 * No es un secreto, pero tampoco forma parte de la representacion publica
+	 * del usuario: `AuthService` la quita de sus respuestas.
+	 */
+	@Column('int', { default: 0 })
+	tokenVersion: number;
 
 	@Column({ type: 'timestamp', default: () => 'CURRENT_TIMESTAMP' })
 	created_at: Date;

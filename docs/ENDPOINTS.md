@@ -55,6 +55,12 @@ User JWT     2h    (fixed in code)
 Device JWT   24h   (DEVICE_JWT_EXPIRES_IN, default 24h)
 ```
 
+A User JWT also stops being valid before it expires when an `admin` deactivates
+or reactivates the account (`PATCH /auth/users/:id`): every token issued before
+that change is rejected with `401` from then on, **even after the account is
+active again**. The user has to log in again. Clients do not need to read
+anything from the token for this; they only see `401`.
+
 ### Roles
 
 Roles are the `ValidRoles` enum:
@@ -72,7 +78,8 @@ of an account created without an explicit `roles` array.
 
 Accounts are created only by an `admin` through `POST /auth/register`. There is
 no public self-registration, and no endpoint changes the roles of an account
-that already exists.
+that already exists. An `admin` can deactivate and reactivate an account through
+`PATCH /auth/users/:id`; deactivating it revokes its access immediately.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
 user holds **at least one** of those roles.
@@ -80,6 +87,11 @@ user holds **at least one** of those roles.
 Holding `admin` does **not** bypass ownership rules. Where an endpoint is
 ownership-scoped (remote sessions, for example), an `admin` still has to be the
 technician the row belongs to.
+
+The one exception is a read: `GET /remote-sessions/history` lets an `admin` list
+the sessions of every technician. It changes nothing else — an `admin` still
+cannot read one session by id, activate it or close it unless they are its
+technician. See [GET /remote-sessions/history](#get-remote-sessionshistory).
 
 ### Validation
 
@@ -89,7 +101,10 @@ A global `ValidationPipe` runs with `whitelist: true` and
 * any property that is not part of the DTO makes the whole request fail with
   `400`, it is not silently dropped;
 * every `:id` path parameter documented as a UUID is parsed with
-  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs.
+  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs;
+* the same applies to query strings: an undocumented query parameter makes a
+  request with a query DTO (`GET /support-requests`,
+  `GET /remote-sessions/history`) fail with `400`.
 
 ### Common errors
 
@@ -118,10 +133,18 @@ it does, that `code` is part of the contract and clients may branch on it.
 ```text
 code                         status  endpoint
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
+USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
+USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
+REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
+                             403     GET /remote-sessions/history
 ```
 
-This is the only application error code the REST API emits today. Every other
-error response has no `code` field.
+These are the only application error codes the REST API emits today. Every
+other error response has no `code` field. `USER_SELF_DEACTIVATION` and
+`USER_REVOCATION_INCOMPLETE` are explained in
+[PATCH /auth/users/:id](#patch-authusersid);
+`REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
+[GET /remote-sessions/history](#get-remote-sessionshistory).
 
 The `/devices` Socket.IO handshake has its own codes (`DEVICE_AUTH_UNAUTHORIZED`,
 `DEVICE_AUTH_UNAVAILABLE`), carried in `connect_error`, not in an HTTP body. They
@@ -243,8 +266,8 @@ if the database holds no administrator yet. It never promotes an existing
 account. Details in `postman/README.md`. No HTTP endpoint takes part in this and
 the Flutter clients are not involved.
 
-Changing the roles of an existing account, deactivating it or deleting it is
-also not exposed through the API yet.
+Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
+the roles of an existing account, or deleting it, is not exposed through the API.
 
 ## POST /auth/login
 
@@ -301,6 +324,9 @@ Notes:
 An inactive user cannot log in. Wrong password and unknown email answer the
 same `401`.
 
+After an `admin` reactivates an account, logging in again is the only way back:
+tokens issued before the deactivation stay invalid.
+
 ## GET /auth/check-status
 
 ```text
@@ -336,12 +362,151 @@ Response 200:
 Errors:
 
 ```text
-401 — Token missing, invalid or expired; user no longer exists; user is inactive.
+401 — Token missing, invalid or expired; user no longer exists; user is inactive;
+      or the token was issued before the account was deactivated or
+      reactivated (even if it is active again now).
 ```
 
 Notes:
 The returned token is newly signed with a fresh 2h lifetime. The client should
 replace the stored token with it.
+
+A token issued before a deactivation cannot be renewed here, neither while the
+account is inactive nor after it is reactivated: the web app must send the user
+back to the login screen on `401`.
+
+## PATCH /auth/users/:id
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deactivates or reactivates a user account. Deactivating a technician is a
+**revocation**: when the request answers `200`, the technician has already lost
+every form of access (see Notes).
+
+This is not a user management API: `isActive` is the only field that can be
+changed.
+
+Path params:
+
+```text
+id — user UUID
+```
+
+Request:
+
+```json
+{
+  "isActive": false
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `isActive` | boolean | yes | `true` reactivates, `false` deactivates |
+
+Any other property (`roles`, `email`, `password`, `fullName`, an actor id...)
+fails the whole request with `400` and nothing is applied. The administrator who
+makes the change is always the owner of the token, never something in the body.
+
+Response 200:
+
+```json
+{
+  "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "email": "tecnico@example.com",
+  "fullName": "Ana Torres",
+  "roles": ["tecnico"],
+  "isActive": false
+}
+```
+
+No `password`, no token and no internal token data are returned.
+
+Errors:
+
+```text
+400 — Validation failed (isActive missing or not a boolean, any other property),
+      or id is not a valid UUID.
+401 — Not authenticated; or the calling admin was deactivated (or its token
+      superseded) while the request was being processed.
+403 — Authenticated without the admin role (tecnico, sales, user). Also if the
+      caller lost the admin role while the request was being processed.
+404 — User not found.
+409 — code USER_SELF_DEACTIVATION: an admin tried to deactivate their own
+      account. Nothing is applied.
+500 — The database failed: nothing was applied (the account keeps its state,
+      no session was closed, no connection was cut). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the change WAS saved and the live
+      sessions were closed, but part of the realtime revocation failed. Repeat
+      the same request: it is safe and applies the revocation again.
+```
+
+Notes:
+Setting `isActive: false` is applied in this order, and the `200` is only sent
+when all of it is done:
+
+1. In ONE transaction: the account row (and the calling admin's row) is locked,
+   the admin is re-checked (still active and still `admin`), `isActive` is set
+   to `false`, the account's token generation is advanced, and every live
+   remote session of that user as a technician (`CONNECTING` or `ACTIVE`) is
+   closed with `endedBy: "SYSTEM"`; its support request becomes `COMPLETED`.
+   Either all of that commits or nothing does. Historical `CLOSED` sessions and
+   sessions of other technicians are never touched.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted
+   to both sides of each closed session, and then every open `/technicians`
+   socket of the user is **force-closed**.
+3. From that moment no handshake, `remote-session:join` or `webrtc:*` message of
+   the user succeeds, including ones that were already in flight. See
+   "Technician deactivation" and "Revocation" in [REALTIME.md](REALTIME.md).
+
+After the `200`:
+
+* every REST call with any token of that user answers `401`, and so does
+  `POST /auth/login`;
+* `POST /remote-sessions` answers `401`, including a creation that was already
+  in progress: creation waits for the deactivation and then reads the account as
+  inactive. A creation that got there first is committed, and the deactivation
+  then closes that new session with `SYSTEM`;
+* the tablets of the closed sessions are notified; they stay online.
+
+Rules:
+
+```text
+admin deactivates a tecnico / sales / user / other admin   200
+admin deactivates itself                                   409 USER_SELF_DEACTIVATION
+tecnico, sales or user calls the endpoint                  403
+deactivate an account that is already inactive            200, isActive unchanged;
+                                                           any live session left over
+                                                           is closed, sockets swept
+reactivate an inactive account                             200, see below
+reactivate an account that is already active               200, nothing happens
+```
+
+Because nobody can deactivate themselves and the caller must be an active
+`admin` (checked with its row locked), there is always at least one active
+`admin`: two admins deactivating each other at the same time end with one
+`200` and one `401`.
+
+Reactivation (`isActive: true` on an inactive account) also advances the token
+generation, so **no token issued before the deactivation works again**. The
+user logs in and gets a new one. Nothing from before comes back: closed sessions
+stay `CLOSED` (with their original `endedAt` and `endedBy`), old sockets stay
+closed, and a new assistance needs a new support request that the device user
+accepts again. If anything was still live from a deactivation made outside the
+API (directly in PostgreSQL), the reactivation closes it with `SYSTEM` and
+sweeps those sockets.
+
+Deactivating an account with no technician role (`sales`, `user`) behaves the
+same way; such an account simply has no sessions or `/technicians` sockets.
+
+Every change is logged on the server with the ids of the account, of the admin
+and of the closed sessions (no emails, tokens or passwords).
 
 ---
 
@@ -1462,6 +1627,10 @@ Mounted under `/remote-sessions` and protected as a whole with
 Every endpoint in this group is additionally **ownership-scoped**: the session or
 request must belong to the authenticated technician. `admin` is not exempt.
 
+Single exception: `GET /remote-sessions/history`, a read-only listing, where an
+`admin` sees the sessions of every technician (a `tecnico` still sees only their
+own).
+
 ## POST /remote-sessions
 
 ```text
@@ -1519,7 +1688,8 @@ Errors:
 
 ```text
 400 — Validation failed (missing/invalid supportRequestId, or an extra field).
-401 — Not authenticated.
+401 — Not authenticated; or the technician was deactivated (or its token
+      superseded) while this request was being processed. Nothing is created.
 403 — Authenticated without role admin/tecnico.
 404 — The support request does not exist, or it is not assigned to the
       authenticated technician.
@@ -1553,6 +1723,12 @@ serialized on the device row: if the revocation commits first the creation
 answers `409`; if the creation commits first, the revocation closes the new
 session right after with `endedBy: "SYSTEM"`. A live session never survives on
 a revoked device.
+
+The creation and the deactivation of the technician (`PATCH /auth/users/:id`)
+are serialized the same way on the technician's user row: if the deactivation
+commits first the creation answers `401`; if the creation commits first, the
+deactivation closes the new session with `endedBy: "SYSTEM"`. A live session
+never survives on a deactivated technician.
 
 On success the backend emits `remote-session:created` to the device over
 Socket.IO, after the transaction commits. Delivery is best-effort; the tablet can
@@ -1628,7 +1804,8 @@ Having no live session is normal, not an error: it answers `200` with
 `remoteSession: null`, never `404`.
 
 "Live" means `status` is `CONNECTING` or `ACTIVE`. A `CLOSED` session is never
-returned here; read a closed one by id with `GET /remote-sessions/:id`.
+returned here; read a closed one by id with `GET /remote-sessions/:id`, or list
+them with `GET /remote-sessions/history`.
 
 A session can stop being live without anyone pressing "end": the backend closes
 it with `endedBy: "SYSTEM"` when the technician or the device stays away from it
@@ -1652,6 +1829,195 @@ answer is that one session, or `null`.
 
 The literal path segment `current` is routed before `:id`, so it is never parsed
 as a session UUID.
+
+## GET /remote-sessions/history
+
+```text
+CLIENT: remote_control_web
+```
+
+Authentication:
+User JWT — roles: `admin`, `tecnico`.
+
+Description:
+History of remote assistances, filtered, sorted and paginated by PostgreSQL. By
+default it lists `CLOSED` sessions, most recent first.
+
+Scope (decided by the backend from the token, never from the query):
+
+```text
+tecnico   only the sessions whose technician is the authenticated user.
+admin     the sessions of every technician; `technicianId` narrows it to one.
+```
+
+A user holding both roles gets the `admin` scope.
+
+Query params (all optional):
+
+| Param | Type | Default | Constraints |
+|---|---|---|---|
+| `page` | integer | `1` | 1–10000 |
+| `limit` | integer | `20` | 1–100 |
+| `status` | string | `CLOSED` | `RemoteSessionStatus`: `CONNECTING`, `ACTIVE` or `CLOSED` |
+| `deviceId` | string | — | UUID of the device (internal `id`, **not** `publicId`) |
+| `technicianId` | string | — | UUID. `admin`: any technician. `tecnico`: only their own id — any other value is `403` |
+| `dateFrom` | string | — | RFC 3339 date-time **with offset**; inclusive lower bound on `createdAt` |
+| `dateTo` | string | — | RFC 3339 date-time **with offset**; exclusive upper bound on `createdAt`; must be later than `dateFrom` |
+
+Examples:
+
+```text
+GET /remote-sessions/history
+GET /remote-sessions/history?page=2&limit=50
+GET /remote-sessions/history?deviceId=550e8400-e29b-41d4-a716-446655440000
+GET /remote-sessions/history?technicianId=7c9e6679-7425-40de-944b-e07fc1f90ae7&dateFrom=2026-12-01T00:00:00-03:00&dateTo=2026-12-08T00:00:00-03:00
+GET /remote-sessions/history?status=ACTIVE
+```
+
+Response 200:
+
+```json
+{
+  "items": [
+    {
+      "id": "3d1b9e64-9a0f-4c88-9d0a-6f2a5c7e8b10",
+      "supportRequestId": "8f14e45f-ceea-4d3c-b4e2-2f4b3c9a1d77",
+      "status": "CLOSED",
+      "createdAt": "2026-03-11T09:33:41.000Z",
+      "connectedAt": "2026-03-11T09:33:58.000Z",
+      "endedAt": "2026-03-11T09:51:12.000Z",
+      "endedBy": "TECHNICIAN",
+      "activeDurationSeconds": 1034,
+      "device": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "publicId": "384-729-142",
+        "name": "Tablet Tolva 01"
+      },
+      "technician": {
+        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "Ana Torres"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `items` | The sessions of this page, possibly empty. |
+| `page`, `limit` | The page and page size applied (the requested ones, or the defaults). |
+| `total` | Sessions matching the filters across all pages. |
+| `totalPages` | `ceil(total / limit)`; `0` when `total` is `0`. |
+| `items[].supportRequestId` | The support request that authorized the session. Always present. |
+| `items[].createdAt` | When the technician started the assistance (the session was created, `CONNECTING`). |
+| `items[].connectedAt` | When the remote connection was established (`ACTIVE`). `null` if it never got there. |
+| `items[].endedAt` | When the session closed. `null` while it is live. |
+| `items[].endedBy` | Who closed it: `TECHNICIAN`, `DEVICE` or `SYSTEM`. `null` while it is live. |
+| `items[].activeDurationSeconds` | Effective remote-control time, see below. |
+| `items[].device` | `id`, `publicId`, `name` (nullable). No presence: `isOnline` is not part of the history. |
+| `items[].technician` | `id` and `name` only. |
+
+Each history item is **not** the same object as `GET /remote-sessions/:id`: it
+has `activeDurationSeconds` and its `device` has no `isOnline`.
+
+Duration:
+`activeDurationSeconds` is `endedAt - connectedAt` in whole seconds (truncated):
+the time the remote connection was established, **excluding** the time spent in
+`CONNECTING`. It is `null` when there is no real interval to measure:
+
+```text
+CLOSED, connectedAt set      -> endedAt - connectedAt (0 or more)
+CLOSED, connectedAt null     -> null  (closed before ever being ACTIVE: no control time)
+CONNECTING / ACTIVE          -> null  (still live; no end yet)
+```
+
+Clients that need the total time including `CONNECTING` can compute
+`endedAt - createdAt` themselves; the backend does not present it as control
+time.
+
+`endedBy` is the only closing information stored. The backend does not record a
+finer reason (for example which of the `SYSTEM` causes — TTL, absence, restart
+recovery or revocation — applied), so the history cannot show one.
+
+Errors:
+
+```text
+400 — Invalid query: page or limit not an integer or out of range; status not
+      in the enum; deviceId/technicianId not a UUID; a date without an explicit
+      offset, not a real calendar date, or not a date at all; dateTo not later
+      than dateFrom; a repeated or undocumented query parameter.
+401 — Not authenticated (missing, invalid, expired or superseded User JWT; a
+      Device JWT is never accepted here).
+403 — Authenticated without role admin/tecnico (no `code` field); OR a
+      `tecnico` without `admin` asked for another technician's `technicianId`
+      (`code: "REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN"`).
+```
+
+Notes:
+Default status is `CLOSED`. Live sessions (`CONNECTING`, `ACTIVE`) are only
+returned when `status` asks for them explicitly, and one request always returns a
+single status: closed history and live sessions are never mixed in one page. To
+recover the technician's own live session, `GET /remote-sessions/current` remains
+the endpoint to use.
+
+Order: `createdAt` descending, then `id` descending. The second key makes the
+order total: sessions with the same `createdAt` keep the same relative order on
+every request, so paging through them never repeats or skips one (as long as no
+session is added or removed between two requests; see below). The client cannot
+change the order.
+
+Date range: both bounds apply to `createdAt`, the only timestamp every session
+has. The range is half-open, `dateFrom <= createdAt < dateTo`, so consecutive
+ranges (`[day 1, day 2)`, `[day 2, day 3)`) never count a session twice. Dates
+must carry an offset (`Z` or `±hh:mm`): `2026-12-01` or `2026-12-01T00:00:00`
+are rejected with `400` because the backend cannot know which time zone the
+client meant.
+
+Filters combine with AND. `deviceId` never widens a technician's scope: a
+`tecnico` filtering by a device that only other technicians attended gets an
+empty page (`200`, `total: 0`), not an error that would confirm anything about
+that device. The `403` for another `technicianId` is answered the same whether
+or not that technician exists.
+
+Pagination is offset-based. A page beyond the last one is not an error: `200`
+with `items: []` and the real `total`/`totalPages`. `page` and `total` of one
+response always come from the same database snapshot (the two queries run in a
+single `REPEATABLE READ` transaction that only reads), so a session closed while the
+request runs cannot make `total` disagree with `items`. Between two requests,
+however, sessions can be created or closed: a session that closes while the
+client pages through `status=CLOSED` appears at its `createdAt` position and can
+shift later pages by one. Clients that need a frozen listing should pin
+`dateTo` to the moment they started.
+
+Sensitive data: the response contains no tokens, credentials, password hashes,
+emails, roles or `tokenVersion`; the query only reads the technician's `id` and
+`fullName` and the device's `id`, `publicId` and `name`.
+
+The literal path segment `history` is routed before `:id`, so it is never parsed
+as a session UUID.
+
+Performance:
+Filtering, sorting and pagination run in PostgreSQL; device and technician come
+from the same query (joins, no per-row reads). Three composite indexes serve it:
+
+```text
+IDX_remote_sessions_technician_history   (technicianId, createdAt, id)
+IDX_remote_sessions_device_history       (deviceId, createdAt, id)
+IDX_remote_sessions_status_history       (status, createdAt, id)
+```
+
+PostgreSQL walks the matching index backwards and stops when the page is full,
+without sorting. Measured on an isolated PostgreSQL with 200 000 closed sessions
+(50 technicians, 500 devices), whole request (page + `total`) inside the
+backend: about 2–8 ms filtered by technician or device, about 33 ms for an
+`admin` with no filter. Two costs grow with the data and are accepted limits of
+this version: `total` is an exact `COUNT(*)` (most of those 33 ms: the unfiltered
+count reads every closed session), and a deep page has to skip every row before
+it (`page=1000&limit=100` took about 60 ms; `page` is capped at 10 000).
 
 ## GET /remote-sessions/:id
 
@@ -1900,9 +2266,10 @@ SYSTEM      Closed automatically by the backend: a CONNECTING session reached
             its TTL, an ACTIVE session lost a side for longer than the grace
             period, nobody recovered it after a backend restart, or one of its
             participants lost its authorization (device deactivated or
-            re-enrolled, technician found inactive or without a technician
-            role). No client can request it. See the automatic close and
-            "Revocation" in REALTIME.md.
+            re-enrolled, technician deactivated through PATCH /auth/users/:id,
+            technician found inactive or without a technician role). No client
+            can request it. See the automatic close and "Revocation" in
+            REALTIME.md.
 ```
 
 ### ValidRoles

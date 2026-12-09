@@ -1,5 +1,8 @@
 import { Logger } from '@nestjs/common';
-import { IdentityRevocationService } from '../../revocation/identity-revocation.service';
+import {
+  IdentityRevocationService,
+  RevocableIdentityKind,
+} from '../../revocation/identity-revocation.service';
 import {
   REMOTE_SESSION_EVALUATION_RETRY_MS,
   RemoteSessionLifecycleConfig,
@@ -109,6 +112,47 @@ class FakeRemoteSessions {
     return { ...row };
   }
 
+  /** Llamadas a `closeLiveSessionsOf` (revocacion detectada). */
+  revokedCloses: Array<{ technicianId?: string; createdUpTo?: Date }> = [];
+  failNextRevokedCloses = 0;
+
+  /**
+   * Cierre SYSTEM de las sesiones vivas de una identidad revocada, con el
+   * mismo filtro que la consulta real: dueno, viva y `createdAt <= createdUpTo`.
+   */
+  closeLiveSessionsOf(
+    owner: { technicianId?: string; deviceId?: string },
+    createdUpTo?: Date,
+  ): Promise<RemoteSession[]> {
+    this.revokedCloses.push({ technicianId: owner.technicianId, createdUpTo });
+
+    if (this.failNextRevokedCloses > 0) {
+      this.failNextRevokedCloses -= 1;
+      return Promise.reject(new Error('PostgreSQL no responde'));
+    }
+
+    const closed = this.rows.filter(
+      (row) =>
+        row.status !== RemoteSessionStatus.CLOSED &&
+        (owner.technicianId === undefined ||
+          row.technicianId === owner.technicianId) &&
+        (owner.deviceId === undefined || row.deviceId === owner.deviceId) &&
+        (createdUpTo === undefined ||
+          row.createdAt.getTime() <= createdUpTo.getTime()),
+    );
+
+    for (const row of closed) {
+      Object.assign(row, {
+        status: RemoteSessionStatus.CLOSED,
+        endedAt: new Date(),
+        endedBy: RemoteSessionEndedBy.SYSTEM,
+      });
+      this.emit(row);
+    }
+
+    return Promise.resolve(closed.map((row) => ({ ...row })));
+  }
+
   /** Lo que haria `RemoteSessionsService` al confirmar un cambio. */
   emit(row: RemoteSession): void {
     for (const listener of this.listeners) listener({ ...row });
@@ -163,12 +207,15 @@ describe('RemoteSessionLifecycleService', () => {
   let lifecycle: RemoteSessionLifecycleService;
   let logs: string[];
 
+  let revocation: IdentityRevocationService;
+
   const build = (startupRecoveryMs?: number) => {
+    revocation = new IdentityRevocationService();
     lifecycle = new RemoteSessionLifecycleService(
       sessions as unknown as RemoteSessionsService,
       participation,
       config(startupRecoveryMs),
-      new IdentityRevocationService(),
+      revocation,
     );
     lifecycle.onModuleInit();
     lifecycle.onApplicationBootstrap();
@@ -591,6 +638,47 @@ describe('RemoteSessionLifecycleService', () => {
       await advance(REMOTE_SESSION_EVALUATION_RETRY_MS + RECOVERY);
 
       expect(abandoned.endedBy).toBe(RemoteSessionEndedBy.SYSTEM);
+    });
+  });
+
+  describe('revocacion detectada (tecnico desactivado por fuera del backend)', () => {
+    it('cierra sus sesiones vivas con SYSTEM, sin esperar ninguna gracia', async () => {
+      const session = await activeSession();
+
+      revocation.revoke(RevocableIdentityKind.TECHNICIAN, 'technician-1');
+      await advance(0);
+
+      expect(session.status).toBe(RemoteSessionStatus.CLOSED);
+      expect(session.endedBy).toBe(RemoteSessionEndedBy.SYSTEM);
+      expect(sessions.revokedCloses).toEqual([
+        { technicianId: 'technician-1', createdUpTo: new Date(Date.now()) },
+      ]);
+    });
+
+    it('el reintento conserva el limite: una sesion creada despues (tecnico reactivado) no se toca', async () => {
+      const old = sessions.create('old-session');
+      await advance(1_000);
+
+      sessions.failNextRevokedCloses = 1;
+      const revokedAt = Date.now();
+      revocation.revoke(RevocableIdentityKind.TECHNICIAN, 'technician-1');
+      await advance(0);
+
+      expect(old.status).toBe(RemoteSessionStatus.CONNECTING);
+
+      // Antes del reintento: el tecnico fue reactivado, inicio sesion y abrio
+      // una asistencia nueva con un consentimiento nuevo.
+      await advance(1_000);
+      const fresh = sessions.create('new-session');
+
+      await advance(REMOTE_SESSION_EVALUATION_RETRY_MS);
+
+      expect(old.status).toBe(RemoteSessionStatus.CLOSED);
+      expect(old.endedBy).toBe(RemoteSessionEndedBy.SYSTEM);
+      expect(fresh.status).toBe(RemoteSessionStatus.CONNECTING);
+      expect(
+        sessions.revokedCloses.map(({ createdUpTo }) => createdUpTo?.getTime()),
+      ).toEqual([revokedAt, revokedAt]);
     });
   });
 

@@ -2,6 +2,7 @@ import {
   ConflictException,
   InternalServerErrorException,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -101,6 +102,7 @@ const buildTechnician = (
     fullName,
     isActive: true,
     roles,
+    tokenVersion: 0,
     created_at: new Date(),
     updated_at: new Date(),
   }) as User;
@@ -506,6 +508,15 @@ describe('RemoteSessionsService', () => {
         if (entity === Device)
           return devices[options.where.id as string] ?? null;
 
+        // Igual con el tecnico (FOR SHARE): es la fila tal como esta ahora en
+        // la base, no el usuario que autentico la peticion.
+        if (entity === User) {
+          if (options.lock)
+            lockedRows.push(`User:${options.where.id as string}`);
+
+          return technicians[options.where.id as string] ?? null;
+        }
+
         // La fila se lee DESPUES de obtener el lock, igual que hace PostgreSQL
         // al reevaluar la fila bloqueada: quien espera ve lo que dejo el otro.
         if (options.lock)
@@ -605,6 +616,52 @@ describe('RemoteSessionsService', () => {
   });
 
   describe('creacion por el tecnico', () => {
+    it('bloquea primero la fila del tecnico, antes que la solicitud', async () => {
+      const supportRequestId = await seedAcceptedRequest(deviceA);
+
+      await service.create({ supportRequestId }, technicianA);
+
+      expect(lockedRows.slice(0, 2)).toEqual([
+        `User:${technicianA.id}`,
+        `SupportRequest:${supportRequestId}`,
+      ]);
+    });
+
+    it('un tecnico desactivado despues de autenticar la peticion responde 401 y no crea nada', async () => {
+      const supportRequestId = await seedAcceptedRequest(deviceA);
+      // La desactivacion confirmo entre la estrategia JWT y este lock.
+      technicians[technicianA.id] = {
+        ...technicianA,
+        isActive: false,
+        tokenVersion: 1,
+      } as User;
+
+      await expect(
+        service.create({ supportRequestId }, technicianA),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(remoteSessions.rows).toHaveLength(0);
+      expect(emitToDevice).not.toHaveBeenCalled();
+      expect(requestRow(supportRequestId).status).toBe(
+        SupportRequestStatus.ACCEPTED,
+      );
+    });
+
+    it('un token de una generacion anterior (desactivado y reactivado entre tanto) responde 401', async () => {
+      const supportRequestId = await seedAcceptedRequest(deviceA);
+      technicians[technicianA.id] = {
+        ...technicianA,
+        isActive: true,
+        tokenVersion: 2,
+      } as User;
+
+      await expect(
+        service.create({ supportRequestId }, technicianA),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(remoteSessions.rows).toHaveLength(0);
+    });
+
     it('un dispositivo ya inactivo (desactivacion confirmada) responde 409 y no crea nada', async () => {
       const supportRequestId = await seedAcceptedRequest(deviceA);
       // La desactivacion ya confirmo; la presencia todavia lo veia ONLINE
@@ -2328,6 +2385,12 @@ describe('RemoteSessionsService', () => {
       const supportRequestId = await seedAcceptedRequest(deviceA);
 
       const create = service.create({ supportRequestId }, technicianA);
+
+      // La creacion bloquea antes al tecnico: la cancelacion se lanza cuando
+      // la creacion ya tiene la fila de la solicitud.
+      while (!lockedRows.includes(`SupportRequest:${supportRequestId}`))
+        await Promise.resolve();
+
       const cancel = supportRequestsService.cancelByDevice(
         supportRequestId,
         deviceA,
