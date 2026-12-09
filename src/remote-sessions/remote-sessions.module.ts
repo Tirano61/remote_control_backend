@@ -18,6 +18,7 @@ import { TechnicianRealtimeModule } from '../signaling/realtime/technician-realt
 import { SupportRequest } from '../support-requests/entities/support-request.entity';
 import { DeviceRemoteSessionsController } from './device-remote-sessions.controller';
 import { RemoteSession } from './entities/remote-session.entity';
+import { RemoteSessionHistoryService } from './history/remote-session-history.service';
 import { RemoteSessionLifecycleService } from './lifecycle/remote-session-lifecycle.service';
 import { RemoteSessionsController } from './remote-sessions.controller';
 import { RemoteSessionsService } from './remote-sessions.service';
@@ -38,6 +39,8 @@ import { RemoteSessionsService } from './remote-sessions.service';
   controllers: [DeviceRemoteSessionsController, RemoteSessionsController],
   providers: [
     RemoteSessionsService,
+    // Historial de solo lectura (`GET /remote-sessions/history`).
+    RemoteSessionHistoryService,
     // Cierre automatico de sesiones abandonadas (endedBy SYSTEM).
     RemoteSessionLifecycleService,
     // Tiempos validados al arrancar: un valor invalido impide arrancar.

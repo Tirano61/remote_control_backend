@@ -7,13 +7,31 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
+  ValidationPipe,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { User } from '../auth/entities/user.entity';
 import { ValidRoles } from '../auth/interfaces/valid-roles';
 import { CreateRemoteSessionDto } from './dto/create-remote-session.dto';
+import { QueryRemoteSessionHistoryDto } from './dto/query-remote-session-history.dto';
+import { RemoteSessionHistoryService } from './history/remote-session-history.service';
 import { RemoteSessionsService } from './remote-sessions.service';
+
+/**
+ * `ValidationPipe` propio de la query del historial.
+ *
+ * El global (`main.ts`) valida pero no transforma: entregaria `page` y `limit`
+ * como texto. Este aplica las mismas reglas (`whitelist`,
+ * `forbidNonWhitelisted`) y ademas entrega el DTO convertido, con `page` y
+ * `limit` ya numericos. Solo afecta a este parametro.
+ */
+const HISTORY_QUERY_PIPE = new ValidationPipe({
+  transform: true,
+  whitelist: true,
+  forbidNonWhitelisted: true,
+});
 
 /**
  * Sesiones remotas vistas desde la aplicacion del tecnico.
@@ -21,11 +39,16 @@ import { RemoteSessionsService } from './remote-sessions.service';
  * Los tecnicos son usuarios del sistema: se protege con el mecanismo unico del
  * proyecto, `@Auth(...roles)`. El rol solo decide quien puede llamar; la
  * pertenencia de cada sesion la comprueba el servicio, tambien para `admin`.
+ * Unica excepcion: `GET /remote-sessions/history`, de solo lectura, donde un
+ * `admin` puede consultar las sesiones de cualquier tecnico.
  */
 @Controller('remote-sessions')
 @Auth(ValidRoles.admin, ValidRoles.tecnico)
 export class RemoteSessionsController {
-  constructor(private readonly remoteSessionsService: RemoteSessionsService) {}
+  constructor(
+    private readonly remoteSessionsService: RemoteSessionsService,
+    private readonly remoteSessionHistoryService: RemoteSessionHistoryService,
+  ) {}
 
   /**
    * El tecnico pulsa "Iniciar asistencia" sobre una solicitud aceptada.
@@ -55,6 +78,25 @@ export class RemoteSessionsController {
   @Get('current')
   findCurrent(@GetUser('id') technicianId: string) {
     return this.remoteSessionsService.findCurrentForTechnician(technicianId);
+  }
+
+  /**
+   * Historial de asistencias, paginado y filtrado en PostgreSQL.
+   *
+   * Por defecto, las sesiones `CLOSED`, de la mas reciente a la mas antigua.
+   * Un `tecnico` ve solo las suyas; un `admin` las de cualquier tecnico. Es la
+   * unica lectura de este controlador en la que `admin` no se limita a sus
+   * propias sesiones, y es solo eso, una lectura: cerrar o activar una sesion
+   * ajena sigue respondiendo `404`.
+   *
+   * DECLARADA ANTES QUE `:id`, por el mismo motivo que `current`.
+   */
+  @Get('history')
+  findHistory(
+    @Query(HISTORY_QUERY_PIPE) query: QueryRemoteSessionHistoryDto,
+    @GetUser() user: User,
+  ) {
+    return this.remoteSessionHistoryService.findHistory(query, user);
   }
 
   @Get(':id')
