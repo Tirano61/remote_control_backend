@@ -1122,6 +1122,7 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
     const YEAR = 2050;
     let heavy: Technician;
     let other: Technician;
+    let sparse: Technician;
     let devices: Device[];
     let heavyOrder: string[];
 
@@ -1134,6 +1135,16 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
         await seedTimeline(YEAR, heavy, devices, 4_000),
       );
       await seedTimeline(YEAR, other, devices, 3_000);
+      // Un tecnico con pocas sesiones (una por hora) intercaladas entre las de
+      // los otros dos: el caso habitual cuando hay muchos tecnicos.
+      sparse = await rc.seedTechnician();
+      await seedSessions(
+        Array.from({ length: 60 }, (_, i) => ({
+          technicianId: sparse.user.id,
+          deviceId: devices[i % devices.length].id,
+          createdAt: new Date(minuteOf(YEAR, i * 60).getTime() + 30_000),
+        })),
+      );
       // Algunas vivas repartidas (un dispositivo y un tecnico cada una).
       const liveTechnicians = await Promise.all(
         Array.from({ length: 10 }, () => rc.seedTechnician()),
@@ -1241,7 +1252,8 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
     };
 
     it('usa los indices del historial y no ordena en memoria', async () => {
-      const technicianPlan = await planOf(heavy, {});
+      const technicianPlan = await planOf(sparse, {});
+      const heavyPlan = await planOf(heavy, {});
       const adminPlan = await planOf(admin, {});
       const devicePlan = await planOf(admin, { deviceId: devices[3].id });
 
@@ -1249,7 +1261,17 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
       expect(adminPlan).toContain(REMOTE_SESSION_STATUS_HISTORY_INDEX);
       expect(devicePlan).toContain(REMOTE_SESSION_DEVICE_HISTORY_INDEX);
 
-      for (const plan of [technicianPlan, adminPlan, devicePlan]) {
+      // Un tecnico con mas de la mitad de todas las filas: PostgreSQL puede
+      // preferir recorrer el indice por estado y filtrar por tecnico, segun la
+      // muestra de ANALYZE. Los dos planes valen; lo que no puede pasar es que
+      // ordene en memoria o recorra la tabla entera.
+      expect(heavyPlan).toMatch(
+        new RegExp(
+          `${REMOTE_SESSION_TECHNICIAN_HISTORY_INDEX}|${REMOTE_SESSION_STATUS_HISTORY_INDEX}`,
+        ),
+      );
+
+      for (const plan of [technicianPlan, heavyPlan, adminPlan, devicePlan]) {
         expect(plan).toContain('Backward');
         expect(plan).not.toMatch(/\bSort\b/);
         expect(plan).not.toContain('Seq Scan on remote_sessions');
