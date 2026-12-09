@@ -88,6 +88,11 @@ Holding `admin` does **not** bypass ownership rules. Where an endpoint is
 ownership-scoped (remote sessions, for example), an `admin` still has to be the
 technician the row belongs to.
 
+The one exception is a read: `GET /remote-sessions/history` lets an `admin` list
+the sessions of every technician. It changes nothing else — an `admin` still
+cannot read one session by id, activate it or close it unless they are its
+technician. See [GET /remote-sessions/history](#get-remote-sessionshistory).
+
 ### Validation
 
 A global `ValidationPipe` runs with `whitelist: true` and
@@ -96,7 +101,10 @@ A global `ValidationPipe` runs with `whitelist: true` and
 * any property that is not part of the DTO makes the whole request fail with
   `400`, it is not silently dropped;
 * every `:id` path parameter documented as a UUID is parsed with
-  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs.
+  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs;
+* the same applies to query strings: an undocumented query parameter makes a
+  request with a query DTO (`GET /support-requests`,
+  `GET /remote-sessions/history`) fail with `400`.
 
 ### Common errors
 
@@ -127,12 +135,16 @@ code                         status  endpoint
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
+REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
+                             403     GET /remote-sessions/history
 ```
 
 These are the only application error codes the REST API emits today. Every
 other error response has no `code` field. `USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
-[PATCH /auth/users/:id](#patch-authusersid).
+[PATCH /auth/users/:id](#patch-authusersid);
+`REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
+[GET /remote-sessions/history](#get-remote-sessionshistory).
 
 The `/devices` Socket.IO handshake has its own codes (`DEVICE_AUTH_UNAUTHORIZED`,
 `DEVICE_AUTH_UNAVAILABLE`), carried in `connect_error`, not in an HTTP body. They
@@ -1615,6 +1627,10 @@ Mounted under `/remote-sessions` and protected as a whole with
 Every endpoint in this group is additionally **ownership-scoped**: the session or
 request must belong to the authenticated technician. `admin` is not exempt.
 
+Single exception: `GET /remote-sessions/history`, a read-only listing, where an
+`admin` sees the sessions of every technician (a `tecnico` still sees only their
+own).
+
 ## POST /remote-sessions
 
 ```text
@@ -1788,7 +1804,8 @@ Having no live session is normal, not an error: it answers `200` with
 `remoteSession: null`, never `404`.
 
 "Live" means `status` is `CONNECTING` or `ACTIVE`. A `CLOSED` session is never
-returned here; read a closed one by id with `GET /remote-sessions/:id`.
+returned here; read a closed one by id with `GET /remote-sessions/:id`, or list
+them with `GET /remote-sessions/history`.
 
 A session can stop being live without anyone pressing "end": the backend closes
 it with `endedBy: "SYSTEM"` when the technician or the device stays away from it
@@ -1812,6 +1829,195 @@ answer is that one session, or `null`.
 
 The literal path segment `current` is routed before `:id`, so it is never parsed
 as a session UUID.
+
+## GET /remote-sessions/history
+
+```text
+CLIENT: remote_control_web
+```
+
+Authentication:
+User JWT — roles: `admin`, `tecnico`.
+
+Description:
+History of remote assistances, filtered, sorted and paginated by PostgreSQL. By
+default it lists `CLOSED` sessions, most recent first.
+
+Scope (decided by the backend from the token, never from the query):
+
+```text
+tecnico   only the sessions whose technician is the authenticated user.
+admin     the sessions of every technician; `technicianId` narrows it to one.
+```
+
+A user holding both roles gets the `admin` scope.
+
+Query params (all optional):
+
+| Param | Type | Default | Constraints |
+|---|---|---|---|
+| `page` | integer | `1` | 1–10000 |
+| `limit` | integer | `20` | 1–100 |
+| `status` | string | `CLOSED` | `RemoteSessionStatus`: `CONNECTING`, `ACTIVE` or `CLOSED` |
+| `deviceId` | string | — | UUID of the device (internal `id`, **not** `publicId`) |
+| `technicianId` | string | — | UUID. `admin`: any technician. `tecnico`: only their own id — any other value is `403` |
+| `dateFrom` | string | — | RFC 3339 date-time **with offset**; inclusive lower bound on `createdAt` |
+| `dateTo` | string | — | RFC 3339 date-time **with offset**; exclusive upper bound on `createdAt`; must be later than `dateFrom` |
+
+Examples:
+
+```text
+GET /remote-sessions/history
+GET /remote-sessions/history?page=2&limit=50
+GET /remote-sessions/history?deviceId=550e8400-e29b-41d4-a716-446655440000
+GET /remote-sessions/history?technicianId=7c9e6679-7425-40de-944b-e07fc1f90ae7&dateFrom=2026-12-01T00:00:00-03:00&dateTo=2026-12-08T00:00:00-03:00
+GET /remote-sessions/history?status=ACTIVE
+```
+
+Response 200:
+
+```json
+{
+  "items": [
+    {
+      "id": "3d1b9e64-9a0f-4c88-9d0a-6f2a5c7e8b10",
+      "supportRequestId": "8f14e45f-ceea-4d3c-b4e2-2f4b3c9a1d77",
+      "status": "CLOSED",
+      "createdAt": "2026-03-11T09:33:41.000Z",
+      "connectedAt": "2026-03-11T09:33:58.000Z",
+      "endedAt": "2026-03-11T09:51:12.000Z",
+      "endedBy": "TECHNICIAN",
+      "activeDurationSeconds": 1034,
+      "device": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "publicId": "384-729-142",
+        "name": "Tablet Tolva 01"
+      },
+      "technician": {
+        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "Ana Torres"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `items` | The sessions of this page, possibly empty. |
+| `page`, `limit` | The page and page size applied (the requested ones, or the defaults). |
+| `total` | Sessions matching the filters across all pages. |
+| `totalPages` | `ceil(total / limit)`; `0` when `total` is `0`. |
+| `items[].supportRequestId` | The support request that authorized the session. Always present. |
+| `items[].createdAt` | When the technician started the assistance (the session was created, `CONNECTING`). |
+| `items[].connectedAt` | When the remote connection was established (`ACTIVE`). `null` if it never got there. |
+| `items[].endedAt` | When the session closed. `null` while it is live. |
+| `items[].endedBy` | Who closed it: `TECHNICIAN`, `DEVICE` or `SYSTEM`. `null` while it is live. |
+| `items[].activeDurationSeconds` | Effective remote-control time, see below. |
+| `items[].device` | `id`, `publicId`, `name` (nullable). No presence: `isOnline` is not part of the history. |
+| `items[].technician` | `id` and `name` only. |
+
+Each history item is **not** the same object as `GET /remote-sessions/:id`: it
+has `activeDurationSeconds` and its `device` has no `isOnline`.
+
+Duration:
+`activeDurationSeconds` is `endedAt - connectedAt` in whole seconds (truncated):
+the time the remote connection was established, **excluding** the time spent in
+`CONNECTING`. It is `null` when there is no real interval to measure:
+
+```text
+CLOSED, connectedAt set      -> endedAt - connectedAt (0 or more)
+CLOSED, connectedAt null     -> null  (closed before ever being ACTIVE: no control time)
+CONNECTING / ACTIVE          -> null  (still live; no end yet)
+```
+
+Clients that need the total time including `CONNECTING` can compute
+`endedAt - createdAt` themselves; the backend does not present it as control
+time.
+
+`endedBy` is the only closing information stored. The backend does not record a
+finer reason (for example which of the `SYSTEM` causes — TTL, absence, restart
+recovery or revocation — applied), so the history cannot show one.
+
+Errors:
+
+```text
+400 — Invalid query: page or limit not an integer or out of range; status not
+      in the enum; deviceId/technicianId not a UUID; a date without an explicit
+      offset, not a real calendar date, or not a date at all; dateTo not later
+      than dateFrom; a repeated or undocumented query parameter.
+401 — Not authenticated (missing, invalid, expired or superseded User JWT; a
+      Device JWT is never accepted here).
+403 — Authenticated without role admin/tecnico (no `code` field); OR a
+      `tecnico` without `admin` asked for another technician's `technicianId`
+      (`code: "REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN"`).
+```
+
+Notes:
+Default status is `CLOSED`. Live sessions (`CONNECTING`, `ACTIVE`) are only
+returned when `status` asks for them explicitly, and one request always returns a
+single status: closed history and live sessions are never mixed in one page. To
+recover the technician's own live session, `GET /remote-sessions/current` remains
+the endpoint to use.
+
+Order: `createdAt` descending, then `id` descending. The second key makes the
+order total: sessions with the same `createdAt` keep the same relative order on
+every request, so paging through them never repeats or skips one (as long as no
+session is added or removed between two requests; see below). The client cannot
+change the order.
+
+Date range: both bounds apply to `createdAt`, the only timestamp every session
+has. The range is half-open, `dateFrom <= createdAt < dateTo`, so consecutive
+ranges (`[day 1, day 2)`, `[day 2, day 3)`) never count a session twice. Dates
+must carry an offset (`Z` or `±hh:mm`): `2026-12-01` or `2026-12-01T00:00:00`
+are rejected with `400` because the backend cannot know which time zone the
+client meant.
+
+Filters combine with AND. `deviceId` never widens a technician's scope: a
+`tecnico` filtering by a device that only other technicians attended gets an
+empty page (`200`, `total: 0`), not an error that would confirm anything about
+that device. The `403` for another `technicianId` is answered the same whether
+or not that technician exists.
+
+Pagination is offset-based. A page beyond the last one is not an error: `200`
+with `items: []` and the real `total`/`totalPages`. `page` and `total` of one
+response always come from the same database snapshot (the two queries run in a
+single `REPEATABLE READ` transaction that only reads), so a session closed while the
+request runs cannot make `total` disagree with `items`. Between two requests,
+however, sessions can be created or closed: a session that closes while the
+client pages through `status=CLOSED` appears at its `createdAt` position and can
+shift later pages by one. Clients that need a frozen listing should pin
+`dateTo` to the moment they started.
+
+Sensitive data: the response contains no tokens, credentials, password hashes,
+emails, roles or `tokenVersion`; the query only reads the technician's `id` and
+`fullName` and the device's `id`, `publicId` and `name`.
+
+The literal path segment `history` is routed before `:id`, so it is never parsed
+as a session UUID.
+
+Performance:
+Filtering, sorting and pagination run in PostgreSQL; device and technician come
+from the same query (joins, no per-row reads). Three composite indexes serve it:
+
+```text
+IDX_remote_sessions_technician_history   (technicianId, createdAt, id)
+IDX_remote_sessions_device_history       (deviceId, createdAt, id)
+IDX_remote_sessions_status_history       (status, createdAt, id)
+```
+
+PostgreSQL walks the matching index backwards and stops when the page is full,
+without sorting. Measured on an isolated PostgreSQL with 200 000 closed sessions
+(50 technicians, 500 devices), whole request (page + `total`) inside the
+backend: about 2–8 ms filtered by technician or device, about 33 ms for an
+`admin` with no filter. Two costs grow with the data and are accepted limits of
+this version: `total` is an exact `COUNT(*)` (most of those 33 ms: the unfiltered
+count reads every closed session), and a deep page has to skip every row before
+it (`page=1000&limit=100` took about 60 ms; `page` is capped at 10 000).
 
 ## GET /remote-sessions/:id
 

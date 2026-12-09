@@ -52,6 +52,7 @@ import { DeviceRemoteSessionsController } from '../device-remote-sessions.contro
 import { RemoteSession } from '../entities/remote-session.entity';
 import { RemoteSessionEndedBy } from '../enums/remote-session-ended-by.enum';
 import { RemoteSessionStatus } from '../enums/remote-session-status.enum';
+import { RemoteSessionHistoryService } from '../history/remote-session-history.service';
 import { RemoteSessionsController } from '../remote-sessions.controller';
 import {
   REMOTE_SESSION_CLOSED_EVENT,
@@ -431,6 +432,8 @@ describe('Cierre automatico de sesiones (Socket.IO + REST)', () => {
         DeviceRealtimeService,
         TechnicianRealtimeService,
         RemoteSessionsService,
+        // Lo exige `RemoteSessionsController` (historial); aqui no se usa.
+        RemoteSessionHistoryService,
         RemoteSessionLifecycleService,
         { provide: REMOTE_SESSION_LIFECYCLE_CONFIG, useValue: LIFECYCLE },
         DeviceAuthService,

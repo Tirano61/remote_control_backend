@@ -171,6 +171,7 @@ The token lasts 2 hours. When it expires, run *Login user* again or
 12b Get current remote session - Technician   06 - Remote sessions
 13  Activate remote session                   06 - Remote sessions
 14  Close remote session                      06 - Remote sessions
+15  List remote session history               06 - Remote sessions
 ```
 
 Step 13 is what `remote_control_web` sends once its `RTCPeerConnection` is
@@ -184,6 +185,12 @@ Step 14 is safe to repeat too, from either close request: once the session is
 `CLOSED`, closing it again answers `200` with the original `endedBy` and
 `endedAt` and emits nothing. The collection stores the first close it sees in
 `remoteSessionClose` and checks that a repeat returns the same values.
+
+Step 15 lists the history (`GET /remote-sessions/history`), filtered by the
+flow's `{{deviceId}}` so the session closed in step 14 is on the first page. A
+`tecnico` sees only their own sessions and an `admin` everybody's; the other
+filters (`status`, `technicianId`, `dateFrom`, `dateTo`) are included disabled.
+Dates need an explicit offset. It stores nothing.
 
 Step 12b is what `remote_control_web` uses to recover its own session: it takes
 no id, only `{{userToken}}`, so a lost `remoteSessionId` is not a problem. It is

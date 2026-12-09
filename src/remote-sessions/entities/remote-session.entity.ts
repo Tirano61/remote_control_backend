@@ -27,6 +27,18 @@ export const ACTIVE_REMOTE_SESSION_INDEX = 'IDX_remote_sessions_device_active';
 export const ACTIVE_TECHNICIAN_REMOTE_SESSION_INDEX =
   'IDX_remote_sessions_technician_active';
 
+/** Historial de un dispositivo: `(deviceId, createdAt, id)`. */
+export const REMOTE_SESSION_DEVICE_HISTORY_INDEX =
+  'IDX_remote_sessions_device_history';
+
+/** Historial de un tecnico: `(technicianId, createdAt, id)`. */
+export const REMOTE_SESSION_TECHNICIAN_HISTORY_INDEX =
+  'IDX_remote_sessions_technician_history';
+
+/** Historial de todos por estado: `(status, createdAt, id)`. */
+export const REMOTE_SESSION_STATUS_HISTORY_INDEX =
+  'IDX_remote_sessions_status_history';
+
 /**
  * Lista de estados vivos en SQL, derivada del enum para que el indice no pueda
  * quedar desalineado si manana se agrega un estado.
@@ -69,14 +81,29 @@ const ACTIVE_STATUSES_SQL = ACTIVE_REMOTE_SESSION_STATUSES.map(
   unique: true,
   where: `"status" IN (${ACTIVE_STATUSES_SQL})`,
 })
-// Historial de un dispositivo. El indice parcial de arriba solo cubre las
-// sesiones vivas, asi que no sirve para consultar las ya cerradas.
-@Index(['deviceId'])
-// Historial de un tecnico, por el mismo motivo: el indice unico parcial de
-// arriba deja fuera las sesiones CLOSED, que son casi todas las filas. Se
-// conserva a proposito; no lo sustituye.
-@Index(['technicianId'])
-@Index(['status'])
+// Indices del historial (`GET /remote-sessions/history`). Cada uno lleva detras
+// la clave del orden, `createdAt DESC, id DESC`: PostgreSQL recorre el indice
+// hacia atras y se detiene al completar la pagina, sin ordenar el resultado, y
+// el rango de fechas (tambien sobre `createdAt`) se resuelve en el mismo
+// recorrido. Sustituyen a los antiguos indices de una sola columna (`deviceId`,
+// `technicianId`, `status`), que son su prefijo: cualquier consulta que usaba
+// aquellos (incluido el borrado en cascada de un dispositivo y el barrido de
+// sesiones CONNECTING por `createdAt`) usa estos.
+//
+// Los indices unicos parciales de arriba no sirven para esto: solo cubren las
+// sesiones vivas, y el historial son casi todas las demas filas. Se conservan.
+//
+// Historial de un dispositivo (filtro `deviceId`).
+@Index(REMOTE_SESSION_DEVICE_HISTORY_INDEX, ['deviceId', 'createdAt', 'id'])
+// Historial de un tecnico: lo que consulta siempre un `tecnico`, y un `admin`
+// con el filtro `technicianId`.
+@Index(REMOTE_SESSION_TECHNICIAN_HISTORY_INDEX, [
+  'technicianId',
+  'createdAt',
+  'id',
+])
+// Historial de todos los tecnicos (`admin` sin filtro): estado exacto + orden.
+@Index(REMOTE_SESSION_STATUS_HISTORY_INDEX, ['status', 'createdAt', 'id'])
 export class RemoteSession {
   @PrimaryGeneratedColumn('uuid')
   id: string;

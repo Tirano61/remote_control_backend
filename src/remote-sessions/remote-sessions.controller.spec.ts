@@ -15,6 +15,8 @@ import { ValidRoles } from '../auth/interfaces/valid-roles';
 import { DeviceJwtGuard } from '../devices/auth/guards/device-jwt.guard';
 import { Device } from '../devices/entities/device.entity';
 import { DeviceRemoteSessionsController } from './device-remote-sessions.controller';
+import { QueryRemoteSessionHistoryDto } from './dto/query-remote-session-history.dto';
+import { RemoteSessionHistoryService } from './history/remote-session-history.service';
 import { RemoteSessionsController } from './remote-sessions.controller';
 import { RemoteSessionsService } from './remote-sessions.service';
 
@@ -116,12 +118,23 @@ describe('RemoteSessions controllers (HTTP)', () => {
     findCurrentForTechnician: jest.fn(),
   };
 
+  const remoteSessionHistoryService = {
+    findHistory: jest.fn<
+      Promise<unknown>,
+      [QueryRemoteSessionHistoryDto, User]
+    >(),
+  };
+
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       // Mismo orden que en `RemoteSessionsModule`.
       controllers: [DeviceRemoteSessionsController, RemoteSessionsController],
       providers: [
         { provide: RemoteSessionsService, useValue: remoteSessionsService },
+        {
+          provide: RemoteSessionHistoryService,
+          useValue: remoteSessionHistoryService,
+        },
       ],
     })
       .overrideGuard(DeviceJwtGuard)
@@ -433,6 +446,143 @@ describe('RemoteSessions controllers (HTTP)', () => {
         .expect(400);
 
       expect(remoteSessionsService.findOneForTechnician).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('historial (GET /remote-sessions/history)', () => {
+    const EMPTY = { items: [], page: 1, limit: 20, total: 0, totalPages: 0 };
+
+    beforeEach(() =>
+      remoteSessionHistoryService.findHistory.mockResolvedValue(EMPTY),
+    );
+
+    /** Query que recibio el servicio en la ultima llamada. */
+    const receivedQuery = (): QueryRemoteSessionHistoryDto =>
+      remoteSessionHistoryService.findHistory.mock.calls[0][0];
+
+    it('sin parametros: llama al servicio con el usuario del token y una query vacia', async () => {
+      await request(server)
+        .get('/remote-sessions/history')
+        .set(asTechnician)
+        .expect(200, EMPTY);
+
+      expect(remoteSessionHistoryService.findHistory).toHaveBeenCalledWith(
+        expect.any(QueryRemoteSessionHistoryDto),
+        technician,
+      );
+      expect({ ...receivedQuery() }).toEqual({});
+    });
+
+    it('no entra por la ruta /:id', async () => {
+      await request(server)
+        .get('/remote-sessions/history')
+        .set(asTechnician)
+        .expect(200);
+
+      expect(remoteSessionsService.findOneForTechnician).not.toHaveBeenCalled();
+    });
+
+    it('entrega page y limit como numeros y el resto tal cual', async () => {
+      const deviceId = randomUUID();
+      const technicianId = randomUUID();
+
+      await request(server)
+        .get('/remote-sessions/history')
+        .query({
+          page: '3',
+          limit: '100',
+          status: 'ACTIVE',
+          deviceId,
+          technicianId,
+          dateFrom: '2026-12-01T00:00:00-03:00',
+          dateTo: '2026-12-02T00:00:00.000Z',
+        })
+        .set({ Authorization: `Bearer ${ADMIN_TOKEN}` })
+        .expect(200);
+
+      expect({ ...receivedQuery() }).toEqual({
+        page: 3,
+        limit: 100,
+        status: 'ACTIVE',
+        deviceId,
+        technicianId,
+        dateFrom: '2026-12-01T00:00:00-03:00',
+        dateTo: '2026-12-02T00:00:00.000Z',
+      });
+      expect(remoteSessionHistoryService.findHistory.mock.calls[0][1]).toBe(
+        admin,
+      );
+    });
+
+    it.each([
+      ['limit por encima del maximo', { limit: '101' }],
+      ['limit 0', { limit: '0' }],
+      ['limit negativo', { limit: '-5' }],
+      ['limit decimal', { limit: '2.5' }],
+      ['limit no numerico', { limit: 'abc' }],
+      ['limit vacio', { limit: '' }],
+      ['page 0', { page: '0' }],
+      ['page por encima del maximo', { page: '10001' }],
+      ['page no numerica', { page: 'uno' }],
+      ['page repetida', { page: ['1', '2'] }],
+      ['status fuera del enum', { status: 'FINISHED' }],
+      ['status en minusculas', { status: 'closed' }],
+      ['status repetido', { status: ['CLOSED', 'ACTIVE'] }],
+      ['deviceId que no es UUID', { deviceId: '384-729-142' }],
+      ['technicianId que no es UUID', { technicianId: 'yo' }],
+      ['dateFrom sin zona horaria', { dateFrom: '2026-12-01T00:00:00' }],
+      ['dateFrom solo fecha', { dateFrom: '2026-12-01' }],
+      ['dateTo con fecha imposible', { dateTo: '2026-02-30T00:00:00Z' }],
+      ['dateTo no es fecha', { dateTo: 'ayer' }],
+      ['parametro desconocido', { userId: randomUUID() }],
+      ['orden sugerido por el cliente', { sort: 'createdAt:asc' }],
+    ])('responde 400 con %s, sin llegar al servicio', async (_, query) => {
+      await request(server)
+        .get('/remote-sessions/history')
+        .query(query)
+        .set(asTechnician)
+        .expect(400);
+
+      expect(remoteSessionHistoryService.findHistory).not.toHaveBeenCalled();
+    });
+
+    it('acepta los limites exactos: limit 1 y 100, page 10000', async () => {
+      for (const query of [{ limit: '1' }, { limit: '100' }, { page: '10000' }])
+        await request(server)
+          .get('/remote-sessions/history')
+          .query(query)
+          .set(asTechnician)
+          .expect(200);
+
+      expect(remoteSessionHistoryService.findHistory).toHaveBeenCalledTimes(3);
+    });
+
+    it('responde 401 sin token o con un token invalido', async () => {
+      await request(server).get('/remote-sessions/history').expect(401);
+      await request(server)
+        .get('/remote-sessions/history')
+        .set({ Authorization: 'Bearer token-invalido' })
+        .expect(401);
+
+      expect(remoteSessionHistoryService.findHistory).not.toHaveBeenCalled();
+    });
+
+    it('responde 403 a un rol que no es admin ni tecnico', async () => {
+      await request(server)
+        .get('/remote-sessions/history')
+        .set({ Authorization: `Bearer ${USER_TOKEN}` })
+        .expect(403);
+
+      expect(remoteSessionHistoryService.findHistory).not.toHaveBeenCalled();
+    });
+
+    it('un Device JWT no sirve: la ruta solo autentica usuarios', async () => {
+      // `FakeDeviceGuard` aceptaria cualquier peticion; que siga siendo 401
+      // demuestra que esta ruta no esta protegida con `@DeviceAuth()`.
+      await request(server)
+        .get('/remote-sessions/history')
+        .set({ Authorization: 'Bearer device-token' })
+        .expect(401);
     });
   });
 
