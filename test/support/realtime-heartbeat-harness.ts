@@ -108,6 +108,8 @@ export interface RealtimeHeartbeatHarness {
   supportRequests: SupportRequest[];
   remoteSessionsService: RemoteSessionsService;
   presence: DevicePresenceService;
+  /** Transiciones que la presencia pidio persistir (sin PostgreSQL). */
+  presenceTimestamps: FakeDevicePresenceTimestamps;
   userToken(): string;
   deviceToken(): string;
   /** Solicitud ACCEPTED + sesion CONNECTING creada por el flujo real. */
@@ -282,6 +284,8 @@ export const startRealtimeHeartbeatHarness = async (
     update: () => Promise.resolve({ affected: 1 }),
   };
 
+  const presenceTimestamps = new FakeDevicePresenceTimestamps();
+
   const moduleRef = await Test.createTestingModule({
     imports: [
       JwtModule.register({
@@ -299,7 +303,7 @@ export const startRealtimeHeartbeatHarness = async (
       SessionParticipationService,
       SignalingRealtimeService,
       DevicePresenceService,
-      FakeDevicePresenceTimestamps.provider(),
+      FakeDevicePresenceTimestamps.provider(presenceTimestamps),
       DeviceRealtimeService,
       TechnicianRealtimeService,
       RemoteSessionsService,
@@ -386,6 +390,7 @@ export const startRealtimeHeartbeatHarness = async (
     supportRequests,
     remoteSessionsService,
     presence,
+    presenceTimestamps,
     userToken: () => userJwt.sign({ id: technician.id }),
     deviceToken: () =>
       deviceJwt.sign({
