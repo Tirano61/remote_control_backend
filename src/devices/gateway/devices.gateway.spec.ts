@@ -33,6 +33,7 @@ import {
   DEVICES_NAMESPACE,
   DevicesGateway,
 } from './devices.gateway';
+import { FakeDevicePresenceTimestamps } from '../../../test/support/fake-presence-timestamps';
 
 /**
  * Conexiones Socket.IO reales contra la aplicacion.
@@ -161,6 +162,7 @@ describe('DevicesGateway (Socket.IO)', () => {
         IdentityRevocationService,
         DevicesGateway,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         DeviceRealtimeService,
         DeviceAuthService,
         DeviceCredentialsService,
@@ -251,6 +253,8 @@ describe('DevicesGateway (Socket.IO)', () => {
       androidVersion: null,
       appVersion: null,
       isActive: true,
+      lastConnectedAt: null,
+      lastDisconnectedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

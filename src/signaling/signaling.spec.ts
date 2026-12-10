@@ -51,6 +51,7 @@ import {
 } from './signaling.events';
 import { SignalingService } from './signaling.service';
 import { SessionParticipationService } from './participation/session-participation.service';
+import { FakeDevicePresenceTimestamps } from '../../test/support/fake-presence-timestamps';
 
 /**
  * Signaling sobre conexiones Socket.IO reales.
@@ -388,6 +389,7 @@ describe('Signaling WebRTC (Socket.IO)', () => {
         // dominio; aqui no se emite ninguno.
         TechnicianRealtimeService,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         DeviceRealtimeService,
         DeviceAuthService,
         DeviceCredentialsService,

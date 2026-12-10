@@ -45,6 +45,7 @@ import { TechnicianRealtimeService } from '../../src/signaling/realtime/technici
 import { SignalingService } from '../../src/signaling/signaling.service';
 import { SupportRequest } from '../../src/support-requests/entities/support-request.entity';
 import { SupportRequestStatus } from '../../src/support-requests/enums/support-request-status.enum';
+import { FakeDevicePresenceTimestamps } from './fake-presence-timestamps';
 
 /**
  * Aplicacion Nest de pruebas para el heartbeat de Socket.IO.
@@ -140,6 +141,8 @@ export const startRealtimeHeartbeatHarness = async (
     androidVersion: '14',
     appVersion: '1.0.0',
     isActive: true,
+    lastConnectedAt: null,
+    lastDisconnectedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -296,6 +299,7 @@ export const startRealtimeHeartbeatHarness = async (
       SessionParticipationService,
       SignalingRealtimeService,
       DevicePresenceService,
+      FakeDevicePresenceTimestamps.provider(),
       DeviceRealtimeService,
       TechnicianRealtimeService,
       RemoteSessionsService,
