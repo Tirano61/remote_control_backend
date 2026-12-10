@@ -967,6 +967,24 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
       );
     });
 
+    it.each(['lastConnectedAt', 'lastDisconnectedAt', 'isOnline'])(
+      'PATCH no deja fijar %s: 400 y la fila no cambia',
+      async (field) => {
+        const before = { ...devices[DEVICE_A_ID] };
+
+        await request(server)
+          .patch(`/devices/${DEVICE_A_ID}`)
+          .set('Authorization', `Bearer ${tokenFor(adminC)}`)
+          .send({
+            [field]: field === 'isOnline' ? true : '2030-01-01T00:00:00.000Z',
+          })
+          .expect(400);
+
+        expect(devices[DEVICE_A_ID]).toEqual(before);
+        expect(presenceTimestamps.recorded).toEqual([]);
+      },
+    );
+
     it('la respuesta no lleva ids de socket ni credenciales', async () => {
       const credentialId = activeCredentials[DEVICE_A_ID];
       const tablet = await connectTablet(DEVICE_A_ID);
