@@ -724,9 +724,10 @@ Consistency:
   column < instant`), so a late or retried write never replaces a more recent
   value, and connecting/disconnecting writes do not overwrite each other.
 * The write is done in the background and never blocks or rejects a connection.
-  Until PostgreSQL confirms it, the instance that observed the transition already
-  answers the new value, so a `GET` right after `device:presence-updated` is
-  up to date.
+  The instance that observed the transition answers the most recent of the
+  stored value and the instant it observed, so a `GET` right after
+  `device:presence-updated` is up to date even if PostgreSQL has not confirmed
+  the write yet.
 * If PostgreSQL rejects the write it is retried after 1 s and after 5 s, with
   the same instant. If it still fails, this backend instance keeps answering the
   observed value until it restarts; after a restart the older persisted value

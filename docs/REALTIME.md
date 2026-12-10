@@ -337,8 +337,8 @@ The timestamp is taken in the same synchronous step as the registry change,
 before `device:presence-updated` is emitted, and the write runs in the
 background: the handshake and the disconnect never wait for PostgreSQL and a
 database failure never rejects or closes a socket. A `GET /devices` issued on
-receipt of the event already returns the new timestamp (the instance answers it
-from memory until PostgreSQL confirms). Writes only move a column forward, so
+receipt of the event already returns the new timestamp (the instance answers
+the most recent of the stored value and the instant it observed). Writes only move a column forward, so
 a delayed or retried write cannot replace a newer instant.
 
 This does not change the revocation barrier: a socket is registered — and

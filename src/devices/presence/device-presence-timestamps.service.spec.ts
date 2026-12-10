@@ -217,7 +217,18 @@ describe('DevicePresenceTimestampsService', () => {
       finish();
     });
 
-    it('confirmado el UPDATE, manda otra vez lo persistido', async () => {
+    it('confirmado el UPDATE, una fila leida ANTES del commit sigue viendo el instante nuevo', async () => {
+      service.recordConnected(DEVICE_A, at(9_000));
+      await flush();
+
+      // Instantanea anterior al commit cuya respuesta llega despues de
+      // confirmar la escritura.
+      expect(
+        service.timestampsOf(deviceRow({ lastConnectedAt: at(0) })),
+      ).toEqual({ lastConnectedAt: at(9_000), lastDisconnectedAt: null });
+    });
+
+    it('confirmado el UPDATE, una fila mas reciente manda', async () => {
       service.recordConnected(DEVICE_A, at(9_000));
       await flush();
 
@@ -266,12 +277,9 @@ describe('DevicePresenceTimestampsService', () => {
       expect(issued).toHaveLength(2);
       expect(issued[1].andWhereParams).toEqual({ at: at(0) });
       expect(logError).not.toHaveBeenCalled();
-
-      // Confirmado: ya no queda nada en memoria.
-      expect(service.timestampsOf(deviceRow())).toEqual({
-        lastConnectedAt: null,
-        lastDisconnectedAt: null,
-      });
+      expect(service.timestampsOf(deviceRow()).lastDisconnectedAt).toEqual(
+        at(0),
+      );
     });
 
     it('agotados los reintentos lo registra sin el mensaje del driver y la instancia lo sigue mostrando', async () => {

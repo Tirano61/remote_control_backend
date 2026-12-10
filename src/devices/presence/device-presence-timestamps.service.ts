@@ -57,9 +57,13 @@ export const PRESENCE_TIMESTAMP_RETRY_DELAYS_MS: readonly number[] = [
  *
  * LECTURA SIN CARRERAS. `device:presence-updated` sale en el mismo tick que la
  * transicion, y la web relee `GET /devices` en cuanto lo recibe: podria leer
- * antes de que el `UPDATE` termine. Por eso el instante observado se guarda
- * tambien en memoria hasta que PostgreSQL lo confirma, y `timestampsOf`
- * devuelve el mas reciente de los dos. Si la escritura se abandona tras los
+ * la fila antes de que el `UPDATE` confirme. Por eso el ultimo instante
+ * observado de cada columna se guarda tambien en memoria y `timestampsOf`
+ * devuelve el mas reciente entre la fila y la memoria. No se borra al
+ * confirmar: una lectura cuya instantanea fuera anterior al commit pero cuya
+ * respuesta llegara despues volveria a ver el valor viejo. Como las columnas
+ * solo avanzan, el maximo siempre es correcto. Cuesta dos fechas por
+ * dispositivo conectado desde el arranque. Si la escritura se abandona tras los
  * reintentos, esta instancia lo sigue mostrando hasta reiniciarse.
  *
  * APAGADO. Con `app.close()` el servidor Socket.IO cierra sus sockets antes de
@@ -73,11 +77,8 @@ export const PRESENCE_TIMESTAMP_RETRY_DELAYS_MS: readonly number[] = [
 export class DevicePresenceTimestampsService implements OnApplicationShutdown {
   private readonly logger = new Logger(DevicePresenceTimestampsService.name);
 
-  /**
-   * deviceId -> instantes que esta instancia observo y PostgreSQL todavia no
-   * confirmo (o que se abandonaron tras agotar los reintentos).
-   */
-  private readonly pending = new Map<
+  /** deviceId -> ultimo instante que esta instancia observo de cada columna. */
+  private readonly observed = new Map<
     string,
     Partial<Record<DevicePresenceTimestampColumn, Date>>
   >();
@@ -114,7 +115,7 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
   timestampsOf(
     device: Pick<Device, 'id' | 'lastConnectedAt' | 'lastDisconnectedAt'>,
   ): DevicePresenceTimestamps {
-    const observed = this.pending.get(device.id);
+    const observed = this.observed.get(device.id);
 
     return {
       lastConnectedAt: latest(
@@ -154,7 +155,7 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
     deviceId: string,
     at: Date,
   ): void {
-    const observed = this.pending.get(deviceId) ?? {};
+    const observed = this.observed.get(deviceId) ?? {};
     const previous = observed[column];
 
     if (previous && previous.getTime() >= at.getTime()) {
@@ -164,7 +165,7 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
     }
 
     observed[column] = at;
-    this.pending.set(deviceId, observed);
+    this.observed.set(deviceId, observed);
 
     this.attempt(column, deviceId, at, 0);
   }
@@ -176,7 +177,7 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
     failures: number,
   ): void {
     const write = this.persist(column, deviceId, at).then(
-      () => this.confirmed(column, deviceId, at),
+      () => undefined,
       (error: unknown) =>
         this.failed(column, deviceId, at, failures + 1, error),
     );
@@ -211,25 +212,6 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
       .execute();
   }
 
-  /**
-   * PostgreSQL ya tiene `at` o algo mas reciente: el instante en memoria sobra,
-   * salvo que entretanto se observara otro posterior (que sigue en camino).
-   */
-  private confirmed(
-    column: DevicePresenceTimestampColumn,
-    deviceId: string,
-    at: Date,
-  ): void {
-    const observed = this.pending.get(deviceId);
-
-    if (observed?.[column]?.getTime() !== at.getTime()) return;
-
-    delete observed[column];
-
-    if (!observed.lastConnectedAt && !observed.lastDisconnectedAt)
-      this.pending.delete(deviceId);
-  }
-
   private failed(
     column: DevicePresenceTimestampColumn,
     deviceId: string,
@@ -255,7 +237,7 @@ export class DevicePresenceTimestampsService implements OnApplicationShutdown {
 
       // Si entretanto se observo un instante posterior, su propia escritura lo
       // cubre: reintentar este seria un `UPDATE` que no cambia nada.
-      if (this.pending.get(deviceId)?.[column]?.getTime() !== at.getTime())
+      if (this.observed.get(deviceId)?.[column]?.getTime() !== at.getTime())
         return;
 
       this.attempt(column, deviceId, at, failures);
