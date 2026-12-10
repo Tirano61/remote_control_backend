@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { IdentityRevocationService } from '../../revocation/identity-revocation.service';
 import { TechnicianRealtimeService } from '../../signaling/realtime/technician-realtime.service';
+import { FakeDevicePresenceTimestamps } from '../../../test/support/fake-presence-timestamps';
+import { DevicePresenceTimestampsService } from './device-presence-timestamps.service';
 import {
   DEVICE_PRESENCE_UPDATED_EVENT,
   DevicePresenceService,
@@ -43,6 +45,8 @@ describe('DevicePresenceService', () => {
 
   let logError: jest.SpyInstance;
 
+  let timestamps: FakeDevicePresenceTimestamps;
+
   const presenceEvents = (): unknown[][] =>
     (emitToAllTechnicians.mock.calls as unknown[][]).filter(
       ([event]) => event === DEVICE_PRESENCE_UPDATED_EVENT,
@@ -60,11 +64,14 @@ describe('DevicePresenceService', () => {
       },
     );
 
+    timestamps = new FakeDevicePresenceTimestamps();
+
     presence = new DevicePresenceService(
       {
         emitToAllTechnicians,
       } as unknown as TechnicianRealtimeService,
       new IdentityRevocationService(),
+      timestamps as unknown as DevicePresenceTimestampsService,
     );
 
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -327,6 +334,165 @@ describe('DevicePresenceService', () => {
       expect(presence.disconnectDevice(DEVICE_A)).toBe(1);
       expect(socket.disconnect).toHaveBeenCalledWith(true);
       expect(presence.isOnline(DEVICE_A)).toBe(false);
+    });
+  });
+
+  /**
+   * Que transiciones se piden persistir (`lastConnectedAt` /
+   * `lastDisconnectedAt`) y con que instante. El `UPDATE` en si se prueba en
+   * `device-presence-timestamps.service.spec.ts` y contra PostgreSQL.
+   */
+  describe('fechas persistentes', () => {
+    const T0 = new Date('2026-12-10T12:00:00.000Z');
+
+    const at = (offsetMs: number) => new Date(T0.getTime() + offsetMs);
+
+    /** Avanza el reloj de Node `ms` milisegundos. */
+    const tick = (ms: number) => jest.setSystemTime(new Date(Date.now() + ms));
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: T0 });
+    });
+
+    afterEach(() => jest.useRealTimers());
+
+    it('primera conexion: lastConnectedAt con el instante del registro', () => {
+      presence.register(DEVICE_A, buildSocket('a'));
+
+      expect(timestamps.recorded).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(0) },
+      ]);
+    });
+
+    it('segundo socket del mismo dispositivo: es una conexion aceptada y se anota', () => {
+      presence.register(DEVICE_A, buildSocket('a'));
+      tick(1_000);
+      presence.register(DEVICE_A, buildSocket('b'));
+
+      expect(timestamps.of(DEVICE_A)).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(0) },
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(1_000) },
+      ]);
+    });
+
+    it('el mismo socket registrado dos veces: una sola conexion', () => {
+      const socket = buildSocket('a');
+
+      presence.register(DEVICE_A, socket);
+      presence.register(DEVICE_A, socket);
+
+      expect(timestamps.count('lastConnectedAt')).toBe(1);
+    });
+
+    it('baja de un socket con otro vivo: ni lastDisconnectedAt ni OFFLINE', () => {
+      presence.register(DEVICE_A, buildSocket('viejo'));
+      presence.register(DEVICE_A, buildSocket('nuevo'));
+      timestamps.clear();
+
+      // El socket viejo (reemplazado) cae: el nuevo sigue representando al
+      // dispositivo.
+      presence.unregister(DEVICE_A, 'viejo');
+
+      expect(presence.isOnline(DEVICE_A)).toBe(true);
+      expect(timestamps.recorded).toEqual([]);
+    });
+
+    it('baja del ultimo socket (disconnect normal o timeout): lastDisconnectedAt con el instante de la deteccion', () => {
+      presence.register(DEVICE_A, buildSocket('a'));
+      tick(20_000);
+      presence.unregister(DEVICE_A, 'a');
+
+      expect(timestamps.of(DEVICE_A)).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(0) },
+        { column: 'lastDisconnectedAt', deviceId: DEVICE_A, at: at(20_000) },
+      ]);
+    });
+
+    it('disconnect tardio de un socket ya dado de baja: no escribe nada', () => {
+      presence.register(DEVICE_A, buildSocket('a'));
+      presence.unregister(DEVICE_A, 'a');
+      timestamps.clear();
+
+      presence.unregister(DEVICE_A, 'a');
+      presence.unregister(DEVICE_A, 'desconocido');
+
+      expect(timestamps.recorded).toEqual([]);
+    });
+
+    it('reconexion rapida (cae del todo y vuelve): desconexion y conexion, en orden', () => {
+      presence.register(DEVICE_A, buildSocket('a'));
+      tick(5_000);
+      presence.unregister(DEVICE_A, 'a');
+      tick(300);
+      presence.register(DEVICE_A, buildSocket('b'));
+
+      expect(timestamps.of(DEVICE_A)).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(0) },
+        { column: 'lastDisconnectedAt', deviceId: DEVICE_A, at: at(5_000) },
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(5_300) },
+      ]);
+    });
+
+    it('revocacion con dos sockets: un solo lastDisconnectedAt aunque cierre los dos', () => {
+      const closeLikeGateway = (socket: PresenceSocket) =>
+        presence.unregister(DEVICE_A, socket.id);
+
+      presence.register(DEVICE_A, buildSocket('a', closeLikeGateway));
+      presence.register(DEVICE_A, buildSocket('b', closeLikeGateway));
+      timestamps.clear();
+      tick(1_000);
+
+      presence.disconnectDevice(DEVICE_A);
+
+      expect(timestamps.recorded).toEqual([
+        { column: 'lastDisconnectedAt', deviceId: DEVICE_A, at: at(1_000) },
+      ]);
+    });
+
+    it('revocacion de un dispositivo OFFLINE: no inventa una desconexion', () => {
+      presence.disconnectDevice(DEVICE_A);
+
+      expect(timestamps.recorded).toEqual([]);
+    });
+
+    it('re-enrolamiento: cierre de la credencial vieja, conexion con la nueva y disconnect tardio sin efecto', () => {
+      presence.register(DEVICE_A, buildSocket('viejo'));
+      tick(1_000);
+      presence.disconnectDevice(DEVICE_A);
+      tick(500);
+      presence.register(DEVICE_A, buildSocket('nuevo'));
+      tick(100);
+      presence.unregister(DEVICE_A, 'viejo');
+
+      expect(presence.isOnline(DEVICE_A)).toBe(true);
+      expect(timestamps.of(DEVICE_A)).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(0) },
+        { column: 'lastDisconnectedAt', deviceId: DEVICE_A, at: at(1_000) },
+        { column: 'lastConnectedAt', deviceId: DEVICE_A, at: at(1_500) },
+      ]);
+    });
+
+    it('lo de un dispositivo no se anota en otro', () => {
+      presence.register(DEVICE_A, buildSocket('mismo'));
+      presence.register(DEVICE_B, buildSocket('mismo'));
+      presence.unregister(DEVICE_A, 'mismo');
+
+      expect(timestamps.of(DEVICE_B)).toEqual([
+        { column: 'lastConnectedAt', deviceId: DEVICE_B, at: at(0) },
+      ]);
+      expect(timestamps.count('lastDisconnectedAt', DEVICE_B)).toBe(0);
+    });
+
+    it('si el aviso a los tecnicos falla, la fecha se anota igual', () => {
+      emitToAllTechnicians.mockImplementation(() => {
+        throw new Error('transporte caido');
+      });
+
+      presence.register(DEVICE_A, buildSocket('a'));
+      presence.unregister(DEVICE_A, 'a');
+
+      expect(timestamps.count('lastConnectedAt', DEVICE_A)).toBe(1);
+      expect(timestamps.count('lastDisconnectedAt', DEVICE_A)).toBe(1);
     });
   });
 

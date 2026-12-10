@@ -275,8 +275,10 @@ Presence is:
 * derived from sockets, never sent by the client;
 * exposed through REST as `isOnline` (`GET /devices`, support request listings,
   remote session responses);
-* held in memory by a single backend instance — it is not persisted, and after a
-  backend restart every device is `OFFLINE` until it reconnects;
+* held in memory by a single backend instance — the `ONLINE`/`OFFLINE` state is
+  not persisted, and after a backend restart every device is `OFFLINE` until it
+  reconnects (two transition timestamps are persisted, see
+  [Persisted presence timestamps](#persisted-presence-timestamps));
 * **not** the same thing as `isActive`, which is the persisted administrative
   state.
 
@@ -298,6 +300,69 @@ consoles with [`device:presence-updated`](#devicepresence-updated) on
 
 Presence has direct REST consequences: `POST /support-requests/:id/assign` and
 `POST /remote-sessions` both refuse with `409` when the device is `OFFLINE`.
+
+### Persisted presence timestamps
+
+Two presence transitions are also written to PostgreSQL, in the `devices` row,
+and returned by `GET /devices` / `GET /devices/:id` as `lastConnectedAt` and
+`lastDisconnectedAt`. Their meaning, how to read them and their limits are in
+[ENDPOINTS.md — Presence timestamps](ENDPOINTS.md#presence-timestamps). This
+section only states what the realtime layer does.
+
+They are written where presence already knows the truth — the server-side
+presence registry — and nowhere else:
+
+```text
+authenticated socket accepted and registered      UPDATE lastConnectedAt      (1)
+  (after the revocation barrier, same tick as the
+  registration; also for a second socket)
+last socket of the device removed                  UPDATE lastDisconnectedAt   (1)
+  (disconnect, heartbeat timeout, forced close
+  by deactivation or re-enrollment)
+a socket removed while another one remains         nothing
+late disconnect of a socket already removed        nothing
+rejected handshake                                 nothing
+Engine.IO ping/pong                                nothing
+remote-session:join, webrtc:*, any other message   nothing
+```
+
+So a connection costs one write and the end of a presence one more, whatever
+the heartbeat frequency or the signaling traffic. Measured against PostgreSQL
+with statement logging: a device that connected, stayed 12 s (heartbeat
+5 s/5 s), disconnected, reconnected, opened a second socket, closed the old
+one and closed the last one produced 3 `lastConnectedAt` and 2
+`lastDisconnectedAt` writes and nothing else.
+
+The timestamp is taken in the same synchronous step as the registry change,
+before `device:presence-updated` is emitted, and the write runs in the
+background: the handshake and the disconnect never wait for PostgreSQL and a
+database failure never rejects or closes a socket. A `GET /devices` issued on
+receipt of the event already returns the new timestamp (the instance answers
+the most recent of the stored value and the instant it observed). Writes only move a column forward, so
+a delayed or retried write cannot replace a newer instant.
+
+This does not change the revocation barrier: a socket is registered — and
+therefore timestamped — only after `handleConnection` has checked the barrier,
+with no `await` between the check and the registration. A handshake refused by
+the barrier writes nothing.
+
+Backend restart: the timestamps survive. If the process ends without closing
+its sockets (crash, `kill`, a signal), no `lastDisconnectedAt` is written for
+the devices that were connected, and none is invented at startup; when they
+reconnect, `lastConnectedAt` moves forward. An orderly `app.close()` writes the
+`lastDisconnectedAt` of every socket it closes before closing the database
+connection.
+
+Tests: unit tests of the registry transitions and of the conditional write
+(order, retries, PostgreSQL failure, shutdown); real Socket.IO clients with an
+accelerated heartbeat (no write per PING, heartbeat timeout through a
+half-open relay, two sockets); and `test/presence-timestamps.db-spec.ts`
+(`npm run test:db`) with the production modules, PostgreSQL and real clients:
+first connection, last socket, three reconnections, two simultaneous sockets,
+deactivation, re-enrollment, rejected handshakes, deterministic races between
+writes held on a real row lock, a real PostgreSQL failure (trigger) followed by
+the retry, `GET /devices` without per-device queries, and a restart on the same
+database.
 
 ## Forced disconnection
 
@@ -856,7 +921,10 @@ console is showing (or both); the `deviceId` tells it which rows are affected.
   is current.
 * It is **not** the source of truth. REST is. The presence registry is updated
   before the event is emitted, so a `GET` issued on receipt already returns the
-  new state (or a newer one).
+  new state (or a newer one), including the `lastConnectedAt` /
+  `lastDisconnectedAt` written by that transition.
+* A second simultaneous socket emits no event but does move `lastConnectedAt`
+  (see [Persisted presence timestamps](#persisted-presence-timestamps)).
 * It does **not** require a `RemoteSession` and `remote-session:join` is **not**
   required. It arrives as soon as the socket is authenticated.
 * It reaches **every** socket authenticated in `/technicians` — every technician
@@ -1880,6 +1948,7 @@ the existing rules apply, with their existing timings:
 dead connection detected (10–20 s after a half-open drop, immediately on a clean close)
   -> socket removed from presence; if it was the device's last socket:
        OFFLINE + device:presence-updated to /technicians
+       + lastDisconnectedAt = detection time (not the time of the drop)
   -> socket removed from session participation; if it was that side's last
      joined socket of an ACTIVE session: the SYSTEM grace starts (60 s)
        -> the side reconnects and sends remote-session:join in time: stays ACTIVE

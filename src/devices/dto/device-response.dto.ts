@@ -1,4 +1,5 @@
 import { Device } from '../entities/device.entity';
+import { DevicePresenceTimestamps } from '../presence/device-presence-timestamps.service';
 
 /**
  * Dispositivo tal como lo ve la API administrativa (tecnicos/admin).
@@ -35,11 +36,33 @@ export class DeviceResponseDto {
    */
   isOnline: boolean;
 
+  /**
+   * Ultima conexion Socket.IO autenticada que el backend ACEPTO (ISO 8601), o
+   * `null` si nunca se acepto ninguna. Persistente: sobrevive a reinicios.
+   *
+   * No dice si el dispositivo sigue conectado (eso es `isOnline`).
+   */
+  lastConnectedAt: Date | null;
+
+  /**
+   * Ultima vez que el backend detecto el fin de su presencia (ISO 8601), o
+   * `null` si nunca la detecto. Persistente. Hora de deteccion, no de la caida:
+   * en un corte silencioso llega tras el timeout del heartbeat. Puede ser
+   * anterior a `lastConnectedAt` estando OFFLINE si el backend se detuvo sin
+   * cerrar los sockets.
+   */
+  lastDisconnectedAt: Date | null;
+
   createdAt: Date;
 
+  /** Ultima edicion del registro. NO cambia por conexiones ni desconexiones. */
   updatedAt: Date;
 
-  static fromEntity(device: Device, isOnline: boolean): DeviceResponseDto {
+  static fromEntity(
+    device: Device,
+    isOnline: boolean,
+    presence: DevicePresenceTimestamps,
+  ): DeviceResponseDto {
     return {
       id: device.id,
       publicId: device.publicId,
@@ -50,6 +73,8 @@ export class DeviceResponseDto {
       appVersion: device.appVersion,
       isActive: device.isActive,
       isOnline,
+      lastConnectedAt: presence.lastConnectedAt,
+      lastDisconnectedAt: presence.lastDisconnectedAt,
       createdAt: device.createdAt,
       updatedAt: device.updatedAt,
     };

@@ -9,7 +9,7 @@ import { AddressInfo } from 'net';
 import type { Server as IoServer, ServerOptions } from 'socket.io';
 import { io, Socket as ClientSocket } from 'socket.io-client';
 import * as request from 'supertest';
-import { DataSource } from 'typeorm';
+import { DataSource, Logger as TypeOrmLogger } from 'typeorm';
 import { AuthModule } from '../../src/auth/auth.module';
 import { User } from '../../src/auth/entities/user.entity';
 import { UserAdministrationModule } from '../../src/auth/users/user-administration.module';
@@ -135,7 +135,33 @@ export interface RevocationApp {
   close(): Promise<void>;
 }
 
-export const startRevocationApp = async (): Promise<RevocationApp> => {
+export interface RevocationAppOptions {
+  /**
+   * Reutiliza un esquema ya creado (y con datos) en lugar de crear uno nuevo:
+   * es un REINICIO del backend contra la misma base. Sin el, esquema nuevo.
+   */
+  schema?: string;
+  /** No borra el esquema al cerrar, para volver a arrancar sobre el. */
+  keepSchema?: boolean;
+  /** Recibe cada sentencia SQL que envia la aplicacion (para contarlas). */
+  onQuery?: (query: string, parameters?: unknown[]) => void;
+}
+
+/** Logger de TypeORM que solo entrega las sentencias a `onQuery`. */
+const queryListener = (
+  onQuery: (query: string, parameters?: unknown[]) => void,
+): TypeOrmLogger => ({
+  logQuery: (query, parameters) => onQuery(query, parameters),
+  logQueryError: () => undefined,
+  logQuerySlow: () => undefined,
+  logSchemaBuild: () => undefined,
+  logMigration: () => undefined,
+  log: () => undefined,
+});
+
+export const startRevocationApp = async (
+  options: RevocationAppOptions = {},
+): Promise<RevocationApp> => {
   const databaseUrl = process.env.DATABASE_URL?.trim();
 
   if (!databaseUrl)
@@ -151,12 +177,19 @@ export const startRevocationApp = async (): Promise<RevocationApp> => {
     );
 
   const ssl = resolveDatabaseSsl(databaseUrl);
-  const schema = `rc_rev_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const schema =
+    options.schema ?? `rc_rev_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
-  const bootstrap = new DataSource({ type: 'postgres', url: databaseUrl, ssl });
-  await bootstrap.initialize();
-  await bootstrap.query(`CREATE SCHEMA "${schema}"`);
-  await bootstrap.destroy();
+  if (!options.schema) {
+    const bootstrap = new DataSource({
+      type: 'postgres',
+      url: databaseUrl,
+      ssl,
+    });
+    await bootstrap.initialize();
+    await bootstrap.query(`CREATE SCHEMA "${schema}"`);
+    await bootstrap.destroy();
+  }
 
   // Los modulos leen sus secretos de `ConfigService`, que sin `.env` toma
   // `process.env`. Nunca se usan fuera de esta prueba.
@@ -174,6 +207,9 @@ export const startRevocationApp = async (): Promise<RevocationApp> => {
         autoLoadEntities: true,
         // El esquema acaba de nacer y se borra entero al final.
         synchronize: true,
+        ...(options.onQuery
+          ? { logging: ['query'], logger: queryListener(options.onQuery) }
+          : {}),
       }),
       AuthModule,
       UserAdministrationModule,
@@ -399,6 +435,8 @@ export const startRevocationApp = async (): Promise<RevocationApp> => {
     close: async () => {
       harness.closeClients();
       await app.close();
+
+      if (options.keepSchema) return;
 
       const cleanup = new DataSource({
         type: 'postgres',

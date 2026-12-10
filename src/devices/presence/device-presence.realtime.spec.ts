@@ -54,6 +54,7 @@ import {
   DEVICE_PRESENCE_UPDATED_EVENT,
   DevicePresenceService,
 } from './device-presence.service';
+import { FakeDevicePresenceTimestamps } from '../../../test/support/fake-presence-timestamps';
 
 /**
  * Cadena completa de `device:presence-updated`, sin mocks de gateways:
@@ -106,9 +107,14 @@ const buildDevice = (id: string, publicId: string): Device => ({
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
+
+/** Transiciones de presencia persistidas (sin PostgreSQL). */
+const presenceTimestamps = new FakeDevicePresenceTimestamps();
 
 const technicianA = buildUser('Ana Tecnica', [ValidRoles.tecnico]);
 const adminC = buildUser('Carla Admin', [ValidRoles.admin]);
@@ -356,6 +362,7 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
         DevicesGateway,
         TechniciansGateway,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(presenceTimestamps),
         DeviceRealtimeService,
         TechnicianRealtimeService,
         DeviceAuthService,
@@ -450,6 +457,7 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
       [DEVICE_B_ID]: randomUUID(),
     };
     supportRequests = [];
+    presenceTimestamps.clear();
     dataSource.transaction.mockReset();
     // Por defecto, la transaccion de `PATCH /devices/:id` sobre el almacen en
     // memoria. El re-enrolamiento la sustituye por su resultado ya confirmado.
@@ -790,6 +798,209 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
       expect((await restOnline(DEVICE_A_ID)).devices).toBe(true);
       expect(logError).toHaveBeenCalledTimes(1);
       expect(tablet.connected).toBe(true);
+    });
+  });
+  /**
+   * `lastConnectedAt` / `lastDisconnectedAt` en `GET /devices` y
+   * `GET /devices/:id`, con sockets reales. Las escrituras en PostgreSQL se
+   * prueban en `test/presence-timestamps.db-spec.ts`.
+   */
+  describe('fechas persistentes en la API', () => {
+    interface DeviceBody {
+      id: string;
+      isOnline: boolean;
+      lastConnectedAt: string | null;
+      lastDisconnectedAt: string | null;
+    }
+
+    const deviceBody = async (deviceId: string): Promise<DeviceBody> =>
+      (
+        await request(server)
+          .get(`/devices/${deviceId}`)
+          .set('Authorization', `Bearer ${tokenFor(technicianA)}`)
+          .expect(200)
+      ).body as DeviceBody;
+
+    const listedBody = async (deviceId: string): Promise<DeviceBody> =>
+      (await getDevices()).find(
+        (row) => row.id === deviceId,
+      ) as unknown as DeviceBody;
+
+    const isIso = (value: string | null): boolean =>
+      typeof value === 'string' && new Date(value).toISOString() === value;
+
+    it('antes de la primera conexion: null en las dos fechas, y el DTO conserva todos sus campos', async () => {
+      const response = await request(server)
+        .get('/devices')
+        .set('Authorization', `Bearer ${tokenFor(technicianA)}`)
+        .expect(200);
+
+      for (const row of response.body as Array<Record<string, unknown>>) {
+        expect(Object.keys(row).sort()).toEqual(
+          [
+            'id',
+            'publicId',
+            'name',
+            'manufacturer',
+            'model',
+            'androidVersion',
+            'appVersion',
+            'isActive',
+            'isOnline',
+            'lastConnectedAt',
+            'lastDisconnectedAt',
+            'createdAt',
+            'updatedAt',
+          ].sort(),
+        );
+        expect(row.lastConnectedAt).toBeNull();
+        expect(row.lastDisconnectedAt).toBeNull();
+      }
+
+      expect(await deviceBody(DEVICE_A_ID)).toEqual(
+        expect.objectContaining({
+          lastConnectedAt: null,
+          lastDisconnectedAt: null,
+        }),
+      );
+    });
+
+    it('al llegar device:presence-updated (ONLINE), REST ya trae lastConnectedAt en ISO 8601', async () => {
+      const { tech } = await connectConsoles();
+
+      const restAtEvent = new Promise<DeviceBody>((resolve, reject) =>
+        tech.once(DEVICE_PRESENCE_UPDATED_EVENT, () => {
+          listedBody(DEVICE_A_ID).then(resolve, reject);
+        }),
+      );
+
+      const before = Date.now();
+      await connectTablet(DEVICE_A_ID);
+      const body = await restAtEvent;
+
+      expect(body.isOnline).toBe(true);
+      expect(isIso(body.lastConnectedAt)).toBe(true);
+      expect(
+        new Date(body.lastConnectedAt as string).getTime(),
+      ).toBeGreaterThanOrEqual(before);
+      expect(body.lastDisconnectedAt).toBeNull();
+      expect(await deviceBody(DEVICE_A_ID)).toEqual(body);
+    });
+
+    it('ONLINE -> OFFLINE -> ONLINE: fechas en orden y coherentes con isOnline', async () => {
+      const first = await connectTablet(DEVICE_A_ID);
+      await waitFor(() => presence.isOnline(DEVICE_A_ID), 'ONLINE');
+      const connected = await deviceBody(DEVICE_A_ID);
+
+      first.close();
+      await waitFor(() => !presence.isOnline(DEVICE_A_ID), 'OFFLINE');
+      const offline = await deviceBody(DEVICE_A_ID);
+
+      expect(offline.isOnline).toBe(false);
+      expect(offline.lastConnectedAt).toBe(connected.lastConnectedAt);
+      expect(isIso(offline.lastDisconnectedAt)).toBe(true);
+      expect(
+        new Date(offline.lastDisconnectedAt as string).getTime(),
+      ).toBeGreaterThanOrEqual(
+        new Date(connected.lastConnectedAt as string).getTime(),
+      );
+
+      await connectTablet(DEVICE_A_ID);
+      await waitFor(() => presence.isOnline(DEVICE_A_ID), 'ONLINE otra vez');
+      const back = await deviceBody(DEVICE_A_ID);
+
+      expect(back.isOnline).toBe(true);
+      expect(back.lastDisconnectedAt).toBe(offline.lastDisconnectedAt);
+      expect(
+        new Date(back.lastConnectedAt as string).getTime(),
+      ).toBeGreaterThanOrEqual(
+        new Date(offline.lastDisconnectedAt as string).getTime(),
+      );
+    });
+
+    it('handshakes rechazados (token invalido, credencial revocada, dispositivo inactivo) no escriben nada', async () => {
+      await expect(connect(DEVICES_NAMESPACE, 'no-es-un-jwt')).rejects.toThrow(
+        'Unauthorized',
+      );
+      await expect(connectTablet(DEVICE_A_ID, randomUUID())).rejects.toThrow(
+        'Unauthorized',
+      );
+
+      devices[DEVICE_B_ID].isActive = false;
+      await expect(connectTablet(DEVICE_B_ID)).rejects.toThrow('Unauthorized');
+
+      await settle();
+      expect(presenceTimestamps.recorded).toEqual([]);
+      expect((await deviceBody(DEVICE_A_ID)).lastConnectedAt).toBeNull();
+      expect((await deviceBody(DEVICE_B_ID)).lastConnectedAt).toBeNull();
+    });
+
+    it('desactivacion con dos sockets: un solo lastDisconnectedAt y ninguna conexion posterior', async () => {
+      const first = await connectTablet(DEVICE_A_ID);
+      await connectTablet(DEVICE_A_ID);
+      await waitFor(
+        () => presence.connectionCount(DEVICE_A_ID) === 2,
+        'dos sockets',
+      );
+
+      const closed = new Promise((resolve) =>
+        first.once('disconnect', resolve),
+      );
+
+      const patched = await request(server)
+        .patch(`/devices/${DEVICE_A_ID}`)
+        .set('Authorization', `Bearer ${tokenFor(adminC)}`)
+        .send({ isActive: false })
+        .expect(200);
+      await closed;
+
+      // La respuesta del PATCH ya refleja el fin de la presencia.
+      expect((patched.body as DeviceBody).isOnline).toBe(false);
+      expect(isIso((patched.body as DeviceBody).lastDisconnectedAt)).toBe(true);
+
+      await expect(connectTablet(DEVICE_A_ID)).rejects.toThrow('Unauthorized');
+      await settle();
+
+      expect(presenceTimestamps.count('lastConnectedAt', DEVICE_A_ID)).toBe(2);
+      expect(presenceTimestamps.count('lastDisconnectedAt', DEVICE_A_ID)).toBe(
+        1,
+      );
+    });
+
+    it.each(['lastConnectedAt', 'lastDisconnectedAt', 'isOnline'])(
+      'PATCH no deja fijar %s: 400 y la fila no cambia',
+      async (field) => {
+        const before = { ...devices[DEVICE_A_ID] };
+
+        await request(server)
+          .patch(`/devices/${DEVICE_A_ID}`)
+          .set('Authorization', `Bearer ${tokenFor(adminC)}`)
+          .send({
+            [field]: field === 'isOnline' ? true : '2030-01-01T00:00:00.000Z',
+          })
+          .expect(400);
+
+        expect(devices[DEVICE_A_ID]).toEqual(before);
+        expect(presenceTimestamps.recorded).toEqual([]);
+      },
+    );
+
+    it('la respuesta no lleva ids de socket ni credenciales', async () => {
+      const credentialId = activeCredentials[DEVICE_A_ID];
+      const tablet = await connectTablet(DEVICE_A_ID);
+      await waitFor(() => presence.isOnline(DEVICE_A_ID), 'ONLINE');
+
+      const raw = JSON.stringify(
+        (
+          await request(server)
+            .get('/devices')
+            .set('Authorization', `Bearer ${tokenFor(technicianA)}`)
+            .expect(200)
+        ).body,
+      );
+
+      expect(raw).not.toContain(tablet.id as string);
+      expect(raw).not.toContain(credentialId);
     });
   });
 });

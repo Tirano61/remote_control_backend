@@ -35,6 +35,7 @@ import {
   SUPPORT_ASSIGNED_EVENT,
   SupportRequestsService,
 } from './support-requests.service';
+import { FakeDevicePresenceTimestamps } from '../../test/support/fake-presence-timestamps';
 
 /**
  * Entrega real de `support:assigned` sobre Socket.IO.
@@ -64,6 +65,8 @@ const buildDevice = (id: string, publicId: string): Device => ({
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
@@ -223,6 +226,7 @@ describe('support:assigned (Socket.IO)', () => {
         IdentityRevocationService,
         DevicesGateway,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         DeviceRealtimeService,
         DeviceAuthService,
         DeviceCredentialsService,

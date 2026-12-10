@@ -45,6 +45,7 @@ import { TechnicianRealtimeService } from '../../src/signaling/realtime/technici
 import { SignalingService } from '../../src/signaling/signaling.service';
 import { SupportRequest } from '../../src/support-requests/entities/support-request.entity';
 import { SupportRequestStatus } from '../../src/support-requests/enums/support-request-status.enum';
+import { FakeDevicePresenceTimestamps } from './fake-presence-timestamps';
 
 /**
  * Aplicacion Nest de pruebas para el heartbeat de Socket.IO.
@@ -107,6 +108,8 @@ export interface RealtimeHeartbeatHarness {
   supportRequests: SupportRequest[];
   remoteSessionsService: RemoteSessionsService;
   presence: DevicePresenceService;
+  /** Transiciones que la presencia pidio persistir (sin PostgreSQL). */
+  presenceTimestamps: FakeDevicePresenceTimestamps;
   userToken(): string;
   deviceToken(): string;
   /** Solicitud ACCEPTED + sesion CONNECTING creada por el flujo real. */
@@ -140,6 +143,8 @@ export const startRealtimeHeartbeatHarness = async (
     androidVersion: '14',
     appVersion: '1.0.0',
     isActive: true,
+    lastConnectedAt: null,
+    lastDisconnectedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -279,6 +284,8 @@ export const startRealtimeHeartbeatHarness = async (
     update: () => Promise.resolve({ affected: 1 }),
   };
 
+  const presenceTimestamps = new FakeDevicePresenceTimestamps();
+
   const moduleRef = await Test.createTestingModule({
     imports: [
       JwtModule.register({
@@ -296,6 +303,7 @@ export const startRealtimeHeartbeatHarness = async (
       SessionParticipationService,
       SignalingRealtimeService,
       DevicePresenceService,
+      FakeDevicePresenceTimestamps.provider(presenceTimestamps),
       DeviceRealtimeService,
       TechnicianRealtimeService,
       RemoteSessionsService,
@@ -382,6 +390,7 @@ export const startRealtimeHeartbeatHarness = async (
     supportRequests,
     remoteSessionsService,
     presence,
+    presenceTimestamps,
     userToken: () => userJwt.sign({ id: technician.id }),
     deviceToken: () =>
       deviceJwt.sign({
