@@ -36,6 +36,7 @@ import {
   REMOTE_SESSION_CLOSED_EVENT,
   RemoteSessionsService,
 } from './remote-sessions.service';
+import { FakeDevicePresenceTimestamps } from '../../test/support/fake-presence-timestamps';
 
 /**
  * Entrega real de `remote-session:closed` al tecnico sobre Socket.IO.
@@ -76,6 +77,8 @@ const deviceA: Device = {
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -256,6 +259,7 @@ describe('remote-session:closed hacia el tecnico (Socket.IO)', () => {
         TechnicianRealtimeService,
         RemoteSessionsService,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         // Dependencias de signaling del gateway: no se ejercitan aqui.
         SignalingService,
         SessionParticipationService,

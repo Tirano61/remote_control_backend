@@ -389,6 +389,11 @@
                   "    pm.expect(body.isActive).to.eql(true);",
                   "    pm.expect(body.isOnline).to.eql(false);",
                   "  });",
+                  "",
+                  "  pm.test('A new device has never connected', function () {",
+                  "    pm.expect(body.lastConnectedAt).to.eql(null);",
+                  "    pm.expect(body.lastDisconnectedAt).to.eql(null);",
+                  "  });",
                   "}"
                 ]
               }
@@ -492,6 +497,15 @@
                   "",
                   "  pm.test('It is the requested device', function () {",
                   "    pm.expect(body.id).to.eql(pm.environment.get('deviceId'));",
+                  "  });",
+                  "",
+                  "  pm.test('Presence timestamps are null or ISO 8601', function () {",
+                  "    for (const field of ['lastConnectedAt', 'lastDisconnectedAt']) {",
+                  "      pm.expect(field in body, field).to.eql(true);",
+                  "      if (body[field] !== null) {",
+                  "        pm.expect(new Date(body[field]).toISOString(), field).to.eql(body[field]);",
+                  "      }",
+                  "    }",
                   "  });",
                   "}"
                 ]

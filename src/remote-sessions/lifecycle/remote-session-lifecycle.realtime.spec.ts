@@ -59,6 +59,7 @@ import {
   RemoteSessionsService,
 } from '../remote-sessions.service';
 import { RemoteSessionLifecycleService } from './remote-session-lifecycle.service';
+import { FakeDevicePresenceTimestamps } from '../../../test/support/fake-presence-timestamps';
 
 /**
  * Cierre automatico de punta a punta, sin mocks de gateways:
@@ -121,6 +122,8 @@ const device: Device = {
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -429,6 +432,7 @@ describe('Cierre automatico de sesiones (Socket.IO + REST)', () => {
         SessionParticipationService,
         SignalingRealtimeService,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         DeviceRealtimeService,
         TechnicianRealtimeService,
         RemoteSessionsService,

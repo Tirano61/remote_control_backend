@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Device } from '../entities/device.entity';
 import { IdentityRevocationModule } from '../../revocation/identity-revocation.module';
 import { TechnicianRealtimeModule } from '../../signaling/realtime/technician-realtime.module';
+import { DevicePresenceTimestampsService } from './device-presence-timestamps.service';
 import { DevicePresenceService } from './device-presence.service';
 
 /**
@@ -16,10 +19,19 @@ import { DevicePresenceService } from './device-presence.service';
  *
  * `IdentityRevocationModule` (tampoco tiene dependencias) aporta la barrera de
  * revocacion: la presencia cierra los sockets de un dispositivo revocado.
+ *
+ * `Device` (solo el repositorio, sin `DevicesModule`) es para
+ * `DevicePresenceTimestampsService`, que persiste `lastConnectedAt` y
+ * `lastDisconnectedAt` en las transiciones que le comunica la presencia.
+ * `DevicesService` lo usa para responder esas fechas.
  */
 @Module({
-  imports: [TechnicianRealtimeModule, IdentityRevocationModule],
-  providers: [DevicePresenceService],
-  exports: [DevicePresenceService],
+  imports: [
+    TechnicianRealtimeModule,
+    IdentityRevocationModule,
+    TypeOrmModule.forFeature([Device]),
+  ],
+  providers: [DevicePresenceService, DevicePresenceTimestampsService],
+  exports: [DevicePresenceService, DevicePresenceTimestampsService],
 })
 export class DevicePresenceModule {}

@@ -43,6 +43,7 @@ import {
   SUPPORT_REQUEST_UPDATED_EVENT,
   SupportRequestsService,
 } from './support-requests.service';
+import { FakeDevicePresenceTimestamps } from '../../test/support/fake-presence-timestamps';
 
 /**
  * Entrega real de `support-request:queue-updated` sobre Socket.IO.
@@ -93,6 +94,8 @@ const deviceA: Device = {
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -372,6 +375,7 @@ describe('support-request:queue-updated hacia todos los tecnicos (Socket.IO)', (
         DevicesGateway,
         TechniciansGateway,
         DevicePresenceService,
+        FakeDevicePresenceTimestamps.provider(),
         DeviceRealtimeService,
         DeviceAuthService,
         DeviceCredentialsService,

@@ -16,6 +16,7 @@ import { CreateDeviceDto } from './dto/create-device.dto';
 import { DeviceResponseDto } from './dto/device-response.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { Device } from './entities/device.entity';
+import { DevicePresenceTimestampsService } from './presence/device-presence-timestamps.service';
 import { DevicePresenceService } from './presence/device-presence.service';
 import { RemoteSessionsService } from '../remote-sessions/remote-sessions.service';
 import {
@@ -43,6 +44,8 @@ export class DevicesService {
     private readonly deviceRepository: Repository<Device>,
 
     private readonly devicePresenceService: DevicePresenceService,
+
+    private readonly devicePresenceTimestampsService: DevicePresenceTimestampsService,
 
     private readonly dataSource: DataSource,
 
@@ -175,11 +178,17 @@ export class DevicesService {
    *
    * `isOnline` se calcula en cada lectura desde `DevicePresenceService`: es
    * estado de conexion, no una columna de la base de datos.
+   *
+   * `lastConnectedAt` / `lastDisconnectedAt` son columnas, pero se leen a traves
+   * de `DevicePresenceTimestampsService`: una transicion recien observada cuyo
+   * `UPDATE` aun no termino ya sale en la respuesta. Solo memoria: ninguna
+   * consulta extra por dispositivo.
    */
   private toResponse(device: Device): DeviceResponseDto {
     return DeviceResponseDto.fromEntity(
       device,
       this.devicePresenceService.isOnline(device.id),
+      this.devicePresenceTimestampsService.timestampsOf(device),
     );
   }
 

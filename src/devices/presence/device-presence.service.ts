@@ -9,6 +9,7 @@ import {
   RevocableIdentityKind,
 } from '../../revocation/identity-revocation.service';
 import { TechnicianRealtimeService } from '../../signaling/realtime/technician-realtime.service';
+import { DevicePresenceTimestampsService } from './device-presence-timestamps.service';
 
 /**
  * Lo minimo que la presencia necesita de un socket: identificarlo y poder
@@ -69,6 +70,19 @@ export interface DevicePresenceUpdatedPayload {
  * encuentra inactivo) cierra todos sus sockets registrados en el mismo tick que
  * levanta la barrera. Los que todavia no se habian registrado no los ve, y no
  * hace falta: el gateway comprueba la barrera antes de registrar y los rechaza.
+ *
+ * FECHAS PERSISTENTES. Como es el unico que ve las transiciones reales, tambien
+ * es quien las comunica a `DevicePresenceTimestampsService`, con el instante
+ * tomado en el mismo tick:
+ *
+ * - cada socket NUEVO registrado -> `lastConnectedAt` (tambien el segundo socket
+ *   de un dispositivo ya ONLINE: es una conexion aceptada de verdad);
+ * - ONLINE -> OFFLINE (ultimo socket, o barrido por revocacion) ->
+ *   `lastDisconnectedAt`.
+ *
+ * Una baja que no cambia la presencia (le queda otro socket, o el socket ya no
+ * estaba registrado) no escribe nada. La escritura no bloquea: el registro en
+ * memoria ya esta actualizado cuando se lanza.
  */
 @Injectable()
 export class DevicePresenceService implements OnModuleInit, OnModuleDestroy {
@@ -82,6 +96,7 @@ export class DevicePresenceService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly technicianRealtimeService: TechnicianRealtimeService,
     private readonly identityRevocationService: IdentityRevocationService,
+    private readonly timestamps: DevicePresenceTimestampsService,
   ) {}
 
   onModuleInit(): void {
@@ -108,11 +123,16 @@ export class DevicePresenceService implements OnModuleInit, OnModuleDestroy {
     const sockets = this.connections.get(deviceId);
 
     if (sockets) {
+      // El mismo socket registrado otra vez no es una conexion nueva.
+      if (sockets.has(socket.id)) return false;
+
       sockets.set(socket.id, socket);
+      this.timestamps.recordConnected(deviceId, new Date());
       return false;
     }
 
     this.connections.set(deviceId, new Map([[socket.id, socket]]));
+    this.timestamps.recordConnected(deviceId, new Date());
 
     // El registro ya esta actualizado: `isOnline` (y por tanto REST) devuelve
     // ONLINE antes de que salga el aviso.
@@ -139,6 +159,7 @@ export class DevicePresenceService implements OnModuleInit, OnModuleDestroy {
     if (sockets.size > 0) return false;
 
     this.connections.delete(deviceId);
+    this.timestamps.recordDisconnected(deviceId, new Date());
 
     this.notifyPresenceUpdated(deviceId);
 
@@ -177,6 +198,7 @@ export class DevicePresenceService implements OnModuleInit, OnModuleDestroy {
     // del gateway, que asi ya no encuentra nada que dar de baja y no repite el
     // aviso.
     this.connections.delete(deviceId);
+    this.timestamps.recordDisconnected(deviceId, new Date());
 
     for (const socket of sockets.values()) socket.disconnect(true);
 

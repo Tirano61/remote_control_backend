@@ -216,6 +216,8 @@ describe('DevicesGateway — clasificacion de errores del handshake', () => {
       androidVersion: null,
       appVersion: null,
       isActive: true,
+      lastConnectedAt: null,
+      lastDisconnectedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

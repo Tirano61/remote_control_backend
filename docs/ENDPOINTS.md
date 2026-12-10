@@ -566,6 +566,8 @@ Response 201:
   "appVersion": "1.0.0",
   "isActive": true,
   "isOnline": false,
+  "lastConnectedAt": null,
+  "lastDisconnectedAt": null,
   "createdAt": "2026-03-11T09:14:02.000Z",
   "updatedAt": "2026-03-11T09:14:02.000Z"
 }
@@ -587,6 +589,9 @@ Notes:
 `isOnline` is realtime presence, computed per request; it is not a database
 column. It must not be confused with `isActive`, the persisted administrative
 state. A registered but disconnected device is `isActive: true, isOnline: false`.
+
+`lastConnectedAt` and `lastDisconnectedAt` are always `null` on creation: the
+device has never connected. See [Presence timestamps](#presence-timestamps).
 
 ## GET /devices
 
@@ -618,6 +623,8 @@ Response 200:
     "appVersion": "1.0.0",
     "isActive": true,
     "isOnline": true,
+    "lastConnectedAt": "2026-03-12T07:58:41.512Z",
+    "lastDisconnectedAt": "2026-03-11T18:02:13.087Z",
     "createdAt": "2026-03-11T09:14:02.000Z",
     "updatedAt": "2026-03-11T09:20:31.000Z"
   }
@@ -639,7 +646,125 @@ with more than one instance a device connected elsewhere would read as
 Every change of a device's `isOnline` is announced on `/technicians` with
 `device:presence-updated` (payload `{ deviceId }` only), so a console that shows
 this list re-reads it on that event — see [REALTIME.md](REALTIME.md). The event
-is only a trigger: this response is the source of truth.
+is only a trigger: this response is the source of truth. A `GET` issued on
+receipt already carries the new `isOnline` and the `lastConnectedAt` /
+`lastDisconnectedAt` of that transition.
+
+The list is one database read, whatever the number of devices: `isOnline` and
+the presence timestamps add no query per device.
+
+## Presence timestamps
+
+Every device object of this group (`POST /devices`, `GET /devices`,
+`GET /devices/:id`, `PATCH /devices/:id`) carries two persisted presence
+timestamps:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `lastConnectedAt` | ISO 8601 string, UTC, or `null` | The last time the backend **accepted** an authenticated `/devices` Socket.IO connection of the device. |
+| `lastDisconnectedAt` | ISO 8601 string, UTC, or `null` | The last time the backend **detected the end** of the device's presence (`ONLINE -> OFFLINE`). |
+
+They are stored in PostgreSQL and survive a backend restart. They are added to
+the existing object: no field was removed or renamed, and `isOnline`,
+`isActive` and `updatedAt` keep their meaning.
+
+When each one is written:
+
+```text
+lastConnectedAt     every authenticated socket the backend accepts and registers
+                    in presence: the first one (OFFLINE -> ONLINE) and also a
+                    second simultaneous one (the device was already ONLINE)
+lastDisconnectedAt  the device's LAST socket goes away, whatever the cause:
+                      the app or the OS closes the connection
+                      the network is lost and the heartbeat detects it
+                      PATCH /devices/:id with isActive: false
+                      successful POST /device-enrollment/activate (re-enrollment)
+```
+
+Never written:
+
+```text
+on an Engine.IO ping/pong, a signaling message (remote-session:join, webrtc:*)
+  or any remote-control command
+on a REST call of the device (login, check-status, support requests...)
+on a rejected handshake: no or invalid token, revoked credential, deactivated
+  or unknown device, device revoked while its handshake was in flight
+when one socket closes and another one of the same device is still connected
+on the late disconnect of a socket that was already removed
+```
+
+How to read them:
+
+| `isOnline` | Timestamps | Meaning |
+|---|---|---|
+| `false` | both `null` | Never connected since this field exists. Devices created before this version start with `null` even if they had connected earlier. |
+| `true` | `lastConnectedAt` set | Connected now. `lastConnectedAt` is the most recently accepted socket, which is not necessarily the start of the current online period: a reconnection whose new socket arrives before the old one is dropped keeps the device `ONLINE` and moves `lastConnectedAt`. |
+| `false` | `lastDisconnectedAt >= lastConnectedAt` | Disconnected. Its last presence ended at `lastDisconnectedAt`. |
+| `false` | `lastDisconnectedAt` `null` or earlier than `lastConnectedAt` | Disconnected, but the end of its last presence was **not** recorded: the backend process stopped without closing the sockets (see below). The device was last accepted at `lastConnectedAt`; when it actually left is unknown. |
+
+* `lastDisconnectedAt` is the time of **detection**, not of the drop. A clean
+  close is detected immediately; a connection the network silently stopped
+  delivering is detected by the heartbeat, up to `pingInterval + pingTimeout`
+  (20 s by default) after the drop. The backend does not know when the tablet
+  really stopped answering and does not try to guess it.
+* No reason is stored: these fields do not say whether the device disconnected,
+  lost its network, was deactivated or was re-enrolled.
+* There is no "last seen" field. Knowing the last moment a connected device was
+  heard would require writing on every heartbeat, which the backend
+  deliberately does not do. While the device is `ONLINE`, `isOnline: true` is
+  the only live signal.
+* `updatedAt` does **not** change when a device connects or disconnects: it
+  still means the last edit of the device record.
+* Clients cannot set either field: `PATCH /devices/:id` rejects them with `400`.
+
+Consistency:
+
+* Each field only moves forward. The instant is taken by the backend at the
+  transition and written with a conditional `UPDATE` (`column IS NULL OR
+  column < instant`), so a late or retried write never replaces a more recent
+  value, and connecting/disconnecting writes do not overwrite each other.
+* The write is done in the background and never blocks or rejects a connection.
+  The instance that observed the transition answers the most recent of the
+  stored value and the instant it observed, so a `GET` right after
+  `device:presence-updated` is up to date even if PostgreSQL has not confirmed
+  the write yet.
+* If PostgreSQL rejects the write it is retried after 1 s and after 5 s, with
+  the same instant. If it still fails, this backend instance keeps answering the
+  observed value until it restarts; after a restart the older persisted value
+  is returned again.
+
+Backend restart:
+
+* The persisted timestamps survive. `isOnline` is rebuilt from the sockets that
+  reconnect to the new process: every device reads `isOnline: false` until it
+  reconnects, which writes a new `lastConnectedAt`.
+* If the process ends **without** closing its sockets (crash, `kill`, or a
+  `SIGINT`/`SIGTERM` — the production entry point does not enable Nest shutdown
+  hooks), no `lastDisconnectedAt` is written for the devices that were
+  connected. The backend does not reconcile this at startup and never invents a
+  disconnection time: those devices show the last row of the table above.
+* When the application is closed in an orderly way (`app.close()`), Socket.IO
+  closes every socket first, their `lastDisconnectedAt` are written, and the
+  database connection is closed only after those writes finish.
+
+Single-instance deployment is assumed, as for `isOnline`.
+
+The device object embedded in support requests (`GET /support-requests`,
+`GET /support-requests/:id`) and in remote sessions does **not** carry these
+fields.
+
+PostgreSQL schema: the two columns are `timestamp` (without time zone, like
+every other date of the schema) and nullable. With the current
+`synchronize: true`, the first start of this version runs exactly:
+
+```sql
+ALTER TABLE "devices" ADD "lastConnectedAt" TIMESTAMP
+ALTER TABLE "devices" ADD "lastDisconnectedAt" TIMESTAMP
+```
+
+No other table, column or index changes; existing rows keep their data and get
+`null` in both columns. Adding a nullable column without a default does not
+rewrite the table.
 
 ## GET /devices/:id
 
@@ -705,8 +830,9 @@ Request:
 | `appVersion` | string | no | 1–50 |
 | `isActive` | boolean | no | — |
 
-`id`, `publicId`, `createdAt` and `updatedAt` are server-controlled and are
-rejected by the validation pipe.
+`id`, `publicId`, `isOnline`, `lastConnectedAt`, `lastDisconnectedAt`,
+`createdAt` and `updatedAt` are server-controlled and are rejected by the
+validation pipe.
 
 Response 200:
 The updated device, same shape as `GET /devices/:id`.
@@ -734,7 +860,8 @@ answers `200` the revocation is complete:
    to both sides of each closed session, and then every open Socket.IO
    connection of the device is **force-closed**, so it also becomes
    `isOnline: false`. If the device was online, the technicians receive one
-   `device:presence-updated`.
+   `device:presence-updated` and its `lastDisconnectedAt` is recorded (already
+   present in this response).
 3. From that moment no handshake, `remote-session:join` or `webrtc:*` message
    of the device succeeds, including ones that were already in flight when the
    request arrived. See "Revocation" in [REALTIME.md](REALTIME.md).

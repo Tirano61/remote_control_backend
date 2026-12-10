@@ -87,6 +87,8 @@ const buildDevice = (id: string, publicId: string): Device => ({
   androidVersion: '14',
   appVersion: '1.0.0',
   isActive: true,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
