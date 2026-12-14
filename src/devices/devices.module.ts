@@ -7,6 +7,8 @@ import { DeviceEnrollmentService } from './device-enrollment.service';
 import { DevicesController } from './devices.controller';
 import { DevicesGateway } from './gateway/devices.gateway';
 import { DevicesService } from './devices.service';
+import { DeviceDiagnosticsController } from './diagnostics/device-diagnostics.controller';
+import { DeviceDiagnosticsService } from './diagnostics/device-diagnostics.service';
 import { DeviceEnrollment } from './entities/device-enrollment.entity';
 import { Device } from './entities/device.entity';
 import { DevicePresenceModule } from './presence/device-presence.module';
@@ -16,8 +18,19 @@ import { RemoteSessionsModule } from '../remote-sessions/remote-sessions.module'
 import { IdentityRevocationModule } from '../revocation/identity-revocation.module';
 
 @Module({
-  controllers: [DevicesController, DeviceEnrollmentController],
-  providers: [DevicesService, DeviceEnrollmentService, DevicesGateway],
+  // `DeviceDiagnosticsController` es de la tablet (`@DeviceAuth()`): recibe su
+  // diagnostico basico, que la API administrativa devuelve en `diagnostics`.
+  controllers: [
+    DevicesController,
+    DeviceEnrollmentController,
+    DeviceDiagnosticsController,
+  ],
+  providers: [
+    DevicesService,
+    DeviceEnrollmentService,
+    DevicesGateway,
+    DeviceDiagnosticsService,
+  ],
   imports: [
     TypeOrmModule.forFeature([Device, DeviceEnrollment]),
     // AuthModule aporta Passport/JwtStrategy para poder usar @Auth() en las rutas.
