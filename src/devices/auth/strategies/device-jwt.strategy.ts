@@ -2,8 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { Device } from '../../entities/device.entity';
-import { DeviceAuthService } from '../device-auth.service';
+import { AuthenticatedDevice, DeviceAuthService } from '../device-auth.service';
 import { DeviceJwtPayload } from '../interfaces/device-jwt-payload.interface';
 
 /** Nombre con el que se registra la estrategia en Passport. */
@@ -44,8 +43,11 @@ export class DeviceJwtStrategy extends PassportStrategy(
    * Se ejecuta con cada peticion cuando la firma es valida y el token no ha
    * vencido. Comprueba ademas que el dispositivo y su credencial sigan siendo
    * validos ahora, no solo cuando se emitio el token.
+   *
+   * Devuelve el dispositivo y la credencial; `DeviceJwtGuard` los separa, asi
+   * que `request.device` sigue siendo un `Device`.
    */
-  validate(payload: DeviceJwtPayload): Promise<Device> {
+  validate(payload: DeviceJwtPayload): Promise<AuthenticatedDevice> {
     return this.deviceAuthService.validateToken(payload);
   }
 }

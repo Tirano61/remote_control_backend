@@ -124,12 +124,12 @@ export class DeviceAuthService {
    * Comprobaciones que hace la estrategia con cada peticion del dispositivo.
    *
    * Passport ya verifico la firma y el vencimiento del token, asi que aqui solo
-   * queda revalidar el estado actual.
+   * queda revalidar el estado actual. Devuelve tambien la credencial del token:
+   * `DeviceJwtGuard` deja el dispositivo en `request.device` y la credencial
+   * aparte, para quien tenga que revalidarla al escribir.
    */
-  async validateToken(payload: DeviceJwtPayload): Promise<Device> {
-    const { device } = await this.authorizePayload(payload);
-
-    return device;
+  validateToken(payload: DeviceJwtPayload): Promise<AuthenticatedDevice> {
+    return this.authorizePayload(payload);
   }
 
   /**
