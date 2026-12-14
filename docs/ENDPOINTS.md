@@ -117,6 +117,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
       must not confirm that somebody else's resource exists.
 409 — The resource exists and belongs to the caller, but its current state
       does not allow the requested transition.
+429 — Rate limit reached (only POST /device/diagnostics, with a code).
 500 — Unexpected server error.
 ```
 
@@ -137,6 +138,8 @@ USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
+DEVICE_DIAGNOSTICS_RATE_LIMITED
+                             429     POST /device/diagnostics
 ```
 
 These are the only application error codes the REST API emits today. Every
@@ -144,7 +147,9 @@ other error response has no `code` field. `USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
 [PATCH /auth/users/:id](#patch-authusersid);
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
-[GET /remote-sessions/history](#get-remote-sessionshistory).
+[GET /remote-sessions/history](#get-remote-sessionshistory);
+`DEVICE_DIAGNOSTICS_RATE_LIMITED` in
+[POST /device/diagnostics](#post-devicediagnostics).
 
 The `/devices` Socket.IO handshake has its own codes (`DEVICE_AUTH_UNAUTHORIZED`,
 `DEVICE_AUTH_UNAVAILABLE`), carried in `connect_error`, not in an HTTP body. They
@@ -568,6 +573,7 @@ Response 201:
   "isOnline": false,
   "lastConnectedAt": null,
   "lastDisconnectedAt": null,
+  "diagnostics": null,
   "createdAt": "2026-03-11T09:14:02.000Z",
   "updatedAt": "2026-03-11T09:14:02.000Z"
 }
@@ -592,6 +598,8 @@ state. A registered but disconnected device is `isActive: true, isOnline: false`
 
 `lastConnectedAt` and `lastDisconnectedAt` are always `null` on creation: the
 device has never connected. See [Presence timestamps](#presence-timestamps).
+`diagnostics` is also `null`: the device has never published diagnostics. See
+[Device diagnostics](#device-diagnostics).
 
 ## GET /devices
 
@@ -625,6 +633,13 @@ Response 200:
     "isOnline": true,
     "lastConnectedAt": "2026-03-12T07:58:41.512Z",
     "lastDisconnectedAt": "2026-03-11T18:02:13.087Z",
+    "diagnostics": {
+      "appVersion": "1.4.0",
+      "appBuildNumber": "42",
+      "batteryLevel": 78,
+      "isCharging": true,
+      "reportedAt": "2026-03-12T07:58:44.903Z"
+    },
     "createdAt": "2026-03-11T09:14:02.000Z",
     "updatedAt": "2026-03-11T09:20:31.000Z"
   }
@@ -650,8 +665,12 @@ is only a trigger: this response is the source of truth. A `GET` issued on
 receipt already carries the new `isOnline` and the `lastConnectedAt` /
 `lastDisconnectedAt` of that transition.
 
-The list is one database read, whatever the number of devices: `isOnline` and
-the presence timestamps add no query per device.
+The list is one database read, whatever the number of devices: `isOnline`, the
+presence timestamps and `diagnostics` add no query per device.
+
+`diagnostics` (the last diagnostics the tablet published) is described in
+[Device diagnostics](#device-diagnostics). It has no realtime event:
+`device:presence-updated` is not emitted when it changes.
 
 ## Presence timestamps
 
@@ -766,6 +785,88 @@ No other table, column or index changes; existing rows keep their data and get
 `null` in both columns. Adding a nullable column without a default does not
 rewrite the table.
 
+## Device diagnostics
+
+Every device object of this group (`POST /devices`, `GET /devices`,
+`GET /devices/:id`, `PATCH /devices/:id`) carries `diagnostics`: the last basic
+diagnostics **the tablet itself** published with
+[POST /device/diagnostics](#post-devicediagnostics).
+
+```json
+"diagnostics": {
+  "appVersion": "1.4.0",
+  "appBuildNumber": "42",
+  "batteryLevel": 78,
+  "isCharging": true,
+  "reportedAt": "2026-12-11T13:45:00.000Z"
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `diagnostics` | object or `null` | `null`: the backend never accepted a diagnostics publication from this device. Every device created before this version starts with `null`, and so does every device until it publishes. |
+| `diagnostics.appVersion` | string or `null` | App version the installed app reported (`versionName`). `null`: never reported. |
+| `diagnostics.appBuildNumber` | string or `null` | Build number the installed app reported, as text (`versionCode` on Android). `null`: never reported. |
+| `diagnostics.batteryLevel` | integer 0–100 or `null` | Battery percentage. `null`: never reported. |
+| `diagnostics.isCharging` | boolean or `null` | The device was charging. `null`: never reported. |
+| `diagnostics.reportedAt` | ISO 8601 string, UTC | The last time the backend **received and accepted** a diagnostics publication of the device. Never `null` inside the object. |
+
+How to read it:
+
+* Each field is the last value received **for that field**, not necessarily in
+  the same publication as the others: a partial publication only replaces what
+  it carries. Inside the object, `null` means "never reported", not "unknown
+  now".
+* It is informative only. It authorizes nothing, and `reportedAt` is the
+  backend's reception time, not the tablet's clock.
+* `reportedAt` does **not** say the device is connected — `isOnline` does. A
+  device can have recent diagnostics and be `isOnline: false`.
+* It is persisted: it survives backend restarts, a deactivation and a
+  re-enrollment (the last values stay visible; a re-enrolled device updates them
+  with its new token).
+* The top-level `appVersion` is a **different** field: the version declared at
+  activation (`POST /device-enrollment/activate`) or edited by a technician.
+  Diagnostics never change it. For "which version is installed now", use
+  `diagnostics.appVersion` when it is not `null`.
+* It is read-only for the API: `POST /devices` and `PATCH /devices/:id` reject
+  `diagnostics` and every `diagnostics*` column name with `400`. Only the device
+  writes it, with its own Device JWT.
+* Publishing diagnostics does not change `updatedAt`, `isOnline`,
+  `lastConnectedAt` or `lastDisconnectedAt`.
+* Who can read it does not change: the same `admin`/`tecnico` roles as the rest
+  of the object. No public endpoint exposes it, and it carries no credential,
+  token or socket id.
+* `GET /devices` is still one database read.
+* The device object embedded in support requests and in remote sessions does
+  **not** carry it.
+
+No realtime event: a diagnostics publication emits nothing on `/technicians` —
+in particular, **not** `device:presence-updated`. A console reads `diagnostics`
+through `GET /devices` / `GET /devices/:id`: when it loads the screen, when it
+already re-reads on `device:presence-updated`, and on a manual refresh. A
+publication the tablet sends right after connecting may therefore show only on
+the console's next read.
+
+PostgreSQL schema: five nullable columns on `devices` and one check constraint.
+With the current `synchronize: true`, the first start of this version runs
+exactly:
+
+```sql
+ALTER TABLE "devices" ADD "diagnosticsAppVersion" text
+ALTER TABLE "devices" ADD "diagnosticsAppBuildNumber" text
+ALTER TABLE "devices" ADD "diagnosticsBatteryLevel" smallint
+ALTER TABLE "devices" ADD "diagnosticsIsCharging" boolean
+ALTER TABLE "devices" ADD "diagnosticsReportedAt" TIMESTAMP
+ALTER TABLE "devices" ADD CONSTRAINT "CHK_devices_diagnostics_battery_level" CHECK ("diagnosticsBatteryLevel" BETWEEN 0 AND 100)
+```
+
+No other table, column or index changes and nothing is dropped. Existing rows
+keep their data and get `null` in the five columns (so `diagnostics: null`).
+Adding nullable columns without a default does not rewrite the table; the check
+is validated once against the existing rows, which are all `null`. Later starts
+run nothing. `diagnosticsReportedAt` is `timestamp` without time zone, like
+every other date of the schema.
+
 ## GET /devices/:id
 
 ```text
@@ -831,8 +932,9 @@ Request:
 | `isActive` | boolean | no | — |
 
 `id`, `publicId`, `isOnline`, `lastConnectedAt`, `lastDisconnectedAt`,
-`createdAt` and `updatedAt` are server-controlled and are rejected by the
-validation pipe.
+`diagnostics` (and any `diagnostics*` column name), `createdAt` and `updatedAt`
+are server-controlled and are rejected by the validation pipe. Diagnostics are
+written only by the device, through `POST /device/diagnostics`.
 
 Response 200:
 The updated device, same shape as `GET /devices/:id`.
@@ -1182,6 +1284,228 @@ Notes:
 Unlike `GET /auth/check-status`, this endpoint does **not** renew the token.
 There is no `token` field in the response. Renewal is done through
 `POST /device-auth/login`.
+
+---
+
+# Device diagnostics — Device
+
+Mounted under `/device/diagnostics` and protected with `@DeviceAuth()`. The
+device and the credential always come from the Device JWT; the body accepts no
+identifier.
+
+## POST /device/diagnostics
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT. A User JWT (technician or admin) is rejected with `401`.
+
+Description:
+The tablet publishes its basic diagnostics: installed app version and build,
+battery level and charging state. The backend keeps only the **last known value
+of each field** for the authenticated device, stamps the time it received the
+publication, and shows it to technicians in the `diagnostics` object of
+`GET /devices` and `GET /devices/:id` (see [Device diagnostics](#device-diagnostics)).
+There is no history.
+
+It is informative only. It authorizes nothing, does not change presence
+(`isOnline`, `lastConnectedAt`, `lastDisconnectedAt`), remote sessions or support
+requests, and emits no Socket.IO event.
+
+Request:
+
+```json
+{
+  "appVersion": "1.4.0",
+  "appBuildNumber": "42",
+  "batteryLevel": 78,
+  "isCharging": true
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `appVersion` | string or `null` | no | 1–64 characters of one-line printable text: no control or format characters (Unicode `\p{C}`, which includes bidi overrides and zero-width characters), no line separators, no leading or trailing whitespace. SemVer is **not** required: `1.4`, `1.4.0-beta.2+7` and `2026.12 beta` are valid. |
+| `appBuildNumber` | string or `null` | no | 1–32 characters from `0-9 A-Z a-z . _ + -`. A **string**: a JSON number (`42`) is rejected. |
+| `batteryLevel` | integer or `null` | no | 0–100. `78.5`, `"78"`, `-1` and `101` are rejected. |
+| `isCharging` | boolean or `null` | no | JSON `true` / `false` only. `"true"`, `1` and `0` are rejected. |
+
+Every field is a *reading*:
+
+```text
+absent        no reading in this publication: the stored value is kept
+null          same as absent: the stored value is kept. null NEVER clears a value
+a value       replaces the stored value of that field
+```
+
+At least one field must carry a value: `{}`, or a body whose fields are all
+`null`, answers `400`.
+
+There is no implicit conversion: the strings `"78"` and `"true"` are not a
+battery level or a boolean. Any property that is not in the table makes the
+whole request fail with `400` — including `deviceId`, `publicId`,
+`credentialId`, `deviceSecret`, `token` or a client timestamp such as
+`reportedAt`. A body that is not a JSON object is also `400`.
+
+With Flutter on Android, `package_info_plus` gives `version` (the
+`versionName`, e.g. `"1.4.0"`) for `appVersion` and `buildNumber` (the
+`versionCode` as a decimal string, e.g. `"42"`) for `appBuildNumber`. Send
+`buildNumber` as the string it already is: the backend stores it as text and
+never compares it numerically.
+
+Response 200 — stored:
+
+```json
+{
+  "applied": true,
+  "diagnostics": {
+    "appVersion": "1.4.0",
+    "appBuildNumber": "42",
+    "batteryLevel": 78,
+    "isCharging": true,
+    "reportedAt": "2026-12-11T13:45:00.000Z"
+  }
+}
+```
+
+`diagnostics` is what is stored after this publication, the same object the
+technicians read. A field the device never reported is `null`.
+
+Response 200 — superseded:
+
+```json
+{
+  "applied": false,
+  "diagnostics": {
+    "appVersion": "1.4.0",
+    "appBuildNumber": "42",
+    "batteryLevel": 77,
+    "isCharging": true,
+    "reportedAt": "2026-12-11T13:45:00.120Z"
+  }
+}
+```
+
+`applied: false` means **nothing of this publication was stored**, because the
+backend had already stored a publication it received **later** (see Ordering
+below); `diagnostics` is that newer stored state. It is not an error and must
+not be retried.
+
+Errors:
+
+```text
+400 — A field failed validation, an unknown property was sent, or no field
+      carries a value.
+401 — Device JWT missing, invalid, expired or of the wrong type; a User JWT;
+      device deactivated; credential revoked by a re-enrollment. Also when the
+      deactivation or re-enrollment was confirmed while this request was
+      waiting to write: nothing was stored.
+429 — code DEVICE_DIAGNOSTICS_RATE_LIMITED: too many publications from this
+      device. Nothing was stored.
+500 — The backend could not confirm the write (PostgreSQL unavailable or
+      failing, also while checking the token). Treat it as not stored;
+      publishing again is safe.
+```
+
+Only a `200` was processed, and only `applied: true` stored something.
+
+The `401` carries no `code` and is handled like on every other Device JWT route:
+renew the token through `POST /device-auth/login`, the only endpoint that can
+confirm the permanent credential is refused (`DEVICE_CREDENTIAL_REJECTED`).
+
+`429` body:
+
+```json
+{
+  "statusCode": 429,
+  "code": "DEVICE_DIAGNOSTICS_RATE_LIMITED",
+  "message": "Too many diagnostics reports",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 6
+}
+```
+
+`retryAfterSeconds` (integer, at least `1`) is when the next publication would be
+accepted. There is no `Retry-After` header.
+
+Notes:
+
+Identity. The device that is updated is the one of the Device JWT (`sub`), and
+the write is authorized by the credential of that token. Nothing in the URL or
+the body can point at another device.
+
+`reportedAt`:
+
+* is taken from the **backend's clock** when it starts processing the
+  authenticated request. The tablet's clock is never used, and the body cannot
+  carry a time;
+* means *the last time the backend received and accepted a diagnostics
+  publication of this device*;
+* does not mean the device is connected now, and is never used to authorize a
+  session or anything else;
+* moves on every accepted publication, even when every value is identical to
+  the stored one (repeating a publication is safe).
+
+Ordering and concurrency:
+
+* Publications of the same device are serialized on its database row. The order
+  that counts is the **reception time**: a publication is stored only if the
+  stored `reportedAt` is not later than its own reception time.
+* A request received earlier that reaches the database later (it waited for the
+  row, the network delayed it, the client retried) is discarded **whole** with
+  `applied: false`: none of its fields are stored, not even the ones the newer
+  publication did not carry. The next publication brings them.
+* Two publications received in the same millisecond cannot be ordered; the one
+  that writes last wins.
+
+Revocation. The write re-checks the authorization when it writes, not only when
+the request starts: inside its transaction it locks the device row
+(`SELECT ... FOR NO KEY UPDATE`, the lock that deactivation and re-enrollment
+take first) and then re-reads that the device is active and that the token's
+credential is still the current one.
+
+* A deactivation (`PATCH /devices/:id` with `isActive: false`) or a
+  re-enrollment (`POST /device-enrollment/activate`) that committed before the
+  publication got the row: `401`, nothing stored.
+* A publication that got the row first is stored, and the revocation waits for
+  it: it happened before the revocation completed.
+* Once the revocation has answered `200`, no publication made with the
+  deactivated device or the revoked credential stores anything.
+* Revocation does not erase the stored diagnostics.
+
+Expected frequency (contract for `remote_control_device`):
+
+* publish after every successful `POST /device-auth/login`, and when a relevant
+  value changes (battery level, charging state, app version after an update),
+  with a client-side limit;
+* do not publish on a timer, on Socket.IO heartbeats, per video frame or per
+  remote-control command;
+* the backend never asks for a publication: there is no event for it.
+
+Server-side limit, per device: 10 publications in a burst, then one every 6 s.
+It lives in the memory of the backend instance (a restart resets it). A device
+following the rules above never reaches it; the first publication after a
+reconnection is rejected only if that same device already sent more than 10 in
+the last minute. On `429`, keep the latest reading and publish it after
+`retryAfterSeconds` or with the next relevant change.
+
+Failures. If PostgreSQL fails, the transaction is rolled back and the answer is
+`500`. The error is logged without the driver's message, the query or its
+parameters. The device's sockets, presence and remote sessions are not affected:
+diagnostics are secondary information.
+
+Limitations:
+
+* only the last value of each field is kept; there is no history;
+* Android version, manufacturer and model are not part of it: they are reported
+  at activation (`POST /device-enrollment/activate`) and shown in the
+  top-level fields of the device;
+* the rate limit, like presence, assumes a single backend instance;
+* the order relies on the backend clock: if the server clock were moved
+  backwards, publications would be answered `applied: false` until the clock
+  passes the stored `reportedAt` again.
 
 ---
 
@@ -2439,6 +2763,17 @@ user
              renew it with step 4
           -> connect_error data.code DEVICE_AUTH_UNAVAILABLE: token not
              checked, retry with the same token (see REALTIME.md)
+```
+
+After step 4, and whenever a relevant value changes, the tablet publishes its
+diagnostics:
+
+```text
+7. POST   /device/diagnostics             (Device JWT)
+          body: appVersion, appBuildNumber, batteryLevel, isCharging
+          (all optional, at least one with a value)
+          -> applied + the stored diagnostics, shown to technicians in
+             GET /devices
 ```
 
 Re-enrollment repeats steps 2–4: it revokes the previous credential, invalidates

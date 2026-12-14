@@ -935,6 +935,11 @@ console is showing (or both); the `deviceId` tells it which rows are affected.
 * It is not a support request event and does not replace any: a device going
   `OFFLINE` emits no `support-request:queue-updated` or `support-request:updated`,
   and a support request transition emits no `device:presence-updated`.
+* It is not a diagnostics event either. A device publishing its diagnostics
+  (`POST /device/diagnostics`) emits **nothing** on any namespace; the console
+  reads `diagnostics` from `GET /devices` / `GET /devices/:id` (on load, on this
+  event, or on a manual refresh). See "Device diagnostics" in
+  [ENDPOINTS.md](ENDPOINTS.md#device-diagnostics).
 
 Emitted only on an **effective** transition, once per transition:
 
