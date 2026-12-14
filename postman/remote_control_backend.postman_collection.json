@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "846f6c90-5271-4858-83c8-d616d8da10ab",
     "name": "remote_control_backend",
-    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.",
+    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -394,6 +394,10 @@
                   "    pm.expect(body.lastConnectedAt).to.eql(null);",
                   "    pm.expect(body.lastDisconnectedAt).to.eql(null);",
                   "  });",
+                  "",
+                  "  pm.test('A new device has no diagnostics', function () {",
+                  "    pm.expect(body.diagnostics).to.eql(null);",
+                  "  });",
                   "}"
                 ]
               }
@@ -507,6 +511,19 @@
                   "      }",
                   "    }",
                   "  });",
+                  "",
+                  "  pm.test('Diagnostics are null or a well-formed object', function () {",
+                  "    pm.expect('diagnostics' in body).to.eql(true);",
+                  "    const d = body.diagnostics;",
+                  "    if (d !== null) {",
+                  "      pm.expect(Object.keys(d).sort()).to.eql(['appBuildNumber', 'appVersion', 'batteryLevel', 'isCharging', 'reportedAt']);",
+                  "      pm.expect(new Date(d.reportedAt).toISOString()).to.eql(d.reportedAt);",
+                  "      if (d.batteryLevel !== null) {",
+                  "        pm.expect(Number.isInteger(d.batteryLevel)).to.eql(true);",
+                  "        pm.expect(d.batteryLevel).to.be.within(0, 100);",
+                  "      }",
+                  "    }",
+                  "  });",
                   "}"
                 ]
               }
@@ -531,7 +548,7 @@
                 "{{deviceId}}"
               ]
             },
-            "description": "One device by its UUID. A non-UUID id returns 400 before the handler runs."
+            "description": "One device by its UUID. A non-UUID id returns 400 before the handler runs.\n\ndiagnostics is null until the device publishes them (07 - Device diagnostics)."
           },
           "response": []
         },
@@ -1876,6 +1893,93 @@
               ]
             },
             "description": "Step 15 of the end-to-end flow.\n\nHistory of remote assistances, paginated and filtered by PostgreSQL. By default\nCLOSED sessions only, most recent first (createdAt DESC, id DESC). Contract:\nGET /remote-sessions/history in docs/ENDPOINTS.md.\n\nScope comes from {{userToken}}: a tecnico sees only their own sessions; an admin\nsees every technician's and can narrow it with technicianId. A tecnico who sends\nanother technician's id gets 403 with code\nREMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN.\n\nThe deviceId filter is enabled so that, after step 14, the session just closed\nis on the first page; disable it to list every device. The other filters are\nincluded disabled: dates need an explicit offset (Z or +-hh:mm), and the range\napplies to createdAt, dateFrom inclusive and dateTo exclusive.\n\nactiveDurationSeconds is endedAt - connectedAt in whole seconds: time spent\nCONNECTING is not included, and it is null for a session that never reached\nACTIVE.\n\nStores nothing."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "07 - Device diagnostics",
+      "description": "Device JWT. Basic diagnostics published by the tablet itself (app version and\nbuild, battery, charging). Optional: not a step of the end-to-end flow. Run it\nany time after \"Device login\", then \"Get device\" (02) shows it in diagnostics.",
+      "item": [
+        {
+          "name": "Publish diagnostics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('Response says whether it was stored', function () {",
+                  "    pm.expect(body.applied).to.be.a('boolean');",
+                  "  });",
+                  "",
+                  "  pm.test('Response carries the stored diagnostics', function () {",
+                  "    pm.expect(Object.keys(body.diagnostics).sort()).to.eql(['appBuildNumber', 'appVersion', 'batteryLevel', 'isCharging', 'reportedAt']);",
+                  "    pm.expect(new Date(body.diagnostics.reportedAt).toISOString()).to.eql(body.diagnostics.reportedAt);",
+                  "  });",
+                  "",
+                  "  if (body.applied === true) {",
+                  "    pm.test('The stored values are the ones sent', function () {",
+                  "      const sent = JSON.parse(pm.request.body.raw);",
+                  "      for (const [field, value] of Object.entries(sent)) {",
+                  "        if (value !== null) pm.expect(body.diagnostics[field], field).to.eql(value);",
+                  "      }",
+                  "    });",
+                  "  }",
+                  "}",
+                  "",
+                  "// Too many publications from this device: nothing was stored.",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('A 429 carries DEVICE_DIAGNOSTICS_RATE_LIMITED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('DEVICE_DIAGNOSTICS_RATE_LIMITED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{deviceToken}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/device/diagnostics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "diagnostics"
+              ]
+            },
+            "description": "The tablet publishes its basic diagnostics. Device JWT only: a User JWT\nanswers 401. The device is the one of the token; the body accepts no id.\n\nEvery field is optional. Absent or null keeps the stored value (null never\nclears it); at least one field must have a value. appBuildNumber is a\nstring. batteryLevel is an integer 0-100. isCharging is a JSON boolean.\n\nAnswers 200 with applied: true and the stored diagnostics, or applied:\nfalse (nothing stored) when a publication received later was already\nstored. 429 code DEVICE_DIAGNOSTICS_RATE_LIMITED after 10 in a burst (then\none every 6 s). Get device shows the result in diagnostics. See\ndocs/ENDPOINTS.md.\n\nStores nothing.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"appVersion\": \"1.4.0\",\n  \"appBuildNumber\": \"42\",\n  \"batteryLevel\": 78,\n  \"isCharging\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
           "response": []
         }

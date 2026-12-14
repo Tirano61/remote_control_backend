@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -7,6 +8,10 @@ import {
 } from 'typeorm';
 
 @Entity('devices')
+@Check(
+  'CHK_devices_diagnostics_battery_level',
+  '"diagnosticsBatteryLevel" BETWEEN 0 AND 100',
+)
 export class Device {
   /** Identificador interno, usado para las relaciones de base de datos. */
   @PrimaryGeneratedColumn('uuid')
@@ -72,6 +77,42 @@ export class Device {
    */
   @Column({ type: 'timestamp', nullable: true })
   lastDisconnectedAt: Date | null;
+
+  /*
+   * DIAGNOSTICO BASICO: el ultimo valor de cada dato que publico la propia
+   * tablet con `POST /device/diagnostics` (`DeviceDiagnosticsService`). Es
+   * informacion orientativa para el tecnico: no autoriza nada.
+   *
+   * Cada columna es independiente: una publicacion parcial solo reemplaza lo
+   * que trae, y `null` significa que ese dato nunca se informo. Ninguna la
+   * puede editar un tecnico.
+   *
+   * `diagnosticsAppVersion` es la version que INFORMA la aplicacion instalada;
+   * no reemplaza a `appVersion`, el dato declarado al enrolarse o editado por
+   * un tecnico.
+   */
+
+  @Column('text', { nullable: true })
+  diagnosticsAppVersion: string | null;
+
+  /** Texto (`versionCode` en Android), no un numero. */
+  @Column('text', { nullable: true })
+  diagnosticsAppBuildNumber: string | null;
+
+  /** 0-100. El rango lo garantiza tambien PostgreSQL. */
+  @Column('smallint', { nullable: true })
+  diagnosticsBatteryLevel: number | null;
+
+  @Column('bool', { nullable: true })
+  diagnosticsIsCharging: boolean | null;
+
+  /**
+   * Hora del BACKEND en que recibio y acepto la ultima publicacion. `null`: no
+   * hay diagnostico. No dice que el dispositivo este conectado y no se usa para
+   * autorizar nada.
+   */
+  @Column({ type: 'timestamp', nullable: true })
+  diagnosticsReportedAt: Date | null;
 
   @CreateDateColumn({ type: 'timestamp' })
   createdAt: Date;

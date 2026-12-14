@@ -42,6 +42,11 @@ const device: Device = {
   isActive: true,
   lastConnectedAt: null,
   lastDisconnectedAt: null,
+  diagnosticsAppVersion: null,
+  diagnosticsAppBuildNumber: null,
+  diagnosticsBatteryLevel: null,
+  diagnosticsIsCharging: null,
+  diagnosticsReportedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };

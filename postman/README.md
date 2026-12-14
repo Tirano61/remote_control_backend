@@ -149,7 +149,15 @@ The token lasts 2 hours. When it expires, run *Login user* again or
 04 - Support requests - Device
 05 - Support requests - Technician
 06 - Remote sessions
+07 - Device diagnostics
 ```
+
+Folder 07 is optional and not part of the end-to-end flow below: once *Device
+login* stored `{{deviceToken}}`, *Publish diagnostics* sends the tablet's basic
+diagnostics (`POST /device/diagnostics`) and *Get device* shows them in its
+`diagnostics` field. A User JWT is rejected there with `401`; after 10
+publications in a burst the backend answers `429` with
+`code: DEVICE_DIAGNOSTICS_RATE_LIMITED` (then one every 6 s).
 
 ---
 
