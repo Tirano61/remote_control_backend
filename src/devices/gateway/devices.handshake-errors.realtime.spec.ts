@@ -306,6 +306,11 @@ describe('DevicesGateway — connect_error por Socket.IO real', () => {
       isActive: true,
       lastConnectedAt: null,
       lastDisconnectedAt: null,
+      diagnosticsAppVersion: null,
+      diagnosticsAppBuildNumber: null,
+      diagnosticsBatteryLevel: null,
+      diagnosticsIsCharging: null,
+      diagnosticsReportedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

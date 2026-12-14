@@ -109,6 +109,11 @@ const buildDevice = (id: string, publicId: string): Device => ({
   isActive: true,
   lastConnectedAt: null,
   lastDisconnectedAt: null,
+  diagnosticsAppVersion: null,
+  diagnosticsAppBuildNumber: null,
+  diagnosticsBatteryLevel: null,
+  diagnosticsIsCharging: null,
+  diagnosticsReportedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
@@ -849,12 +854,15 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
             'isOnline',
             'lastConnectedAt',
             'lastDisconnectedAt',
+            'diagnostics',
             'createdAt',
             'updatedAt',
           ].sort(),
         );
         expect(row.lastConnectedAt).toBeNull();
         expect(row.lastDisconnectedAt).toBeNull();
+        // Ningun dispositivo de esta prueba publico un diagnostico.
+        expect(row.diagnostics).toBeNull();
       }
 
       expect(await deviceBody(DEVICE_A_ID)).toEqual(

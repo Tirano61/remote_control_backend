@@ -1,3 +1,4 @@
+import { DeviceDiagnosticsDto } from '../diagnostics/dto/device-diagnostics.dto';
 import { Device } from '../entities/device.entity';
 import { DevicePresenceTimestamps } from '../presence/device-presence-timestamps.service';
 
@@ -53,9 +54,19 @@ export class DeviceResponseDto {
    */
   lastDisconnectedAt: Date | null;
 
+  /**
+   * Ultimo diagnostico basico que publico la propia tablet, o `null` si el
+   * backend nunca acepto ninguno. Orientativo: no autoriza nada y no dice si el
+   * dispositivo esta conectado.
+   */
+  diagnostics: DeviceDiagnosticsDto | null;
+
   createdAt: Date;
 
-  /** Ultima edicion del registro. NO cambia por conexiones ni desconexiones. */
+  /**
+   * Ultima edicion del registro. NO cambia por conexiones, desconexiones ni
+   * diagnosticos.
+   */
   updatedAt: Date;
 
   static fromEntity(
@@ -75,6 +86,7 @@ export class DeviceResponseDto {
       isOnline,
       lastConnectedAt: presence.lastConnectedAt,
       lastDisconnectedAt: presence.lastDisconnectedAt,
+      diagnostics: DeviceDiagnosticsDto.fromEntity(device),
       createdAt: device.createdAt,
       updatedAt: device.updatedAt,
     };
