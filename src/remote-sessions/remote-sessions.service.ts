@@ -1038,8 +1038,11 @@ export class RemoteSessionsService {
    * Sin `FOR UPDATE`: dos creaciones del mismo tecnico no se esperan entre si
    * por esto (de eso se ocupa el indice unico parcial), y las claves foraneas
    * hacia `users` (`FOR KEY SHARE`) tampoco.
+   *
+   * Publico porque `IceConfigService` aplica la misma regla, con el mismo lock,
+   * antes de emitir una credencial TURN.
    */
-  private async lockActiveTechnicianOrFail(
+  async lockActiveTechnicianOrFail(
     manager: EntityManager,
     user: User,
   ): Promise<void> {
