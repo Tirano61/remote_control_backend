@@ -3,6 +3,11 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import {
+  ICE_CONFIG,
+  ICE_CONFIG_ENVS,
+  resolveIceConfig,
+} from '../config/ice.config';
+import {
   REMOTE_SESSION_CONNECTING_TTL_MS_ENV,
   REMOTE_SESSION_DISCONNECT_GRACE_MS_ENV,
   REMOTE_SESSION_LIFECYCLE_CONFIG,
@@ -19,6 +24,9 @@ import { SupportRequest } from '../support-requests/entities/support-request.ent
 import { DeviceRemoteSessionsController } from './device-remote-sessions.controller';
 import { RemoteSession } from './entities/remote-session.entity';
 import { RemoteSessionHistoryService } from './history/remote-session-history.service';
+import { DeviceRemoteSessionIceConfigController } from './ice/device-remote-session-ice-config.controller';
+import { IceConfigService } from './ice/ice-config.service';
+import { RemoteSessionIceConfigController } from './ice/remote-session-ice-config.controller';
 import { RemoteSessionLifecycleService } from './lifecycle/remote-session-lifecycle.service';
 import { RemoteSessionsController } from './remote-sessions.controller';
 import { RemoteSessionsService } from './remote-sessions.service';
@@ -36,7 +44,13 @@ import { RemoteSessionsService } from './remote-sessions.service';
  * transaccion, que es lo unico que sostiene el lock de la fila.
  */
 @Module({
-  controllers: [DeviceRemoteSessionsController, RemoteSessionsController],
+  controllers: [
+    DeviceRemoteSessionsController,
+    RemoteSessionsController,
+    // Configuracion ICE de cada extremo (`GET .../:id/ice-config`).
+    DeviceRemoteSessionIceConfigController,
+    RemoteSessionIceConfigController,
+  ],
   providers: [
     RemoteSessionsService,
     // Historial de solo lectura (`GET /remote-sessions/history`).
@@ -60,6 +74,22 @@ import { RemoteSessionsService } from './remote-sessions.service';
           ),
         }),
     },
+    // Servidores STUN/TURN y credenciales temporales. Tambien se valida al
+    // arrancar.
+    IceConfigService,
+    {
+      provide: ICE_CONFIG,
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) =>
+        resolveIceConfig(
+          Object.fromEntries(
+            ICE_CONFIG_ENVS.map((name) => [
+              name,
+              configService.get<string>(name),
+            ]),
+          ),
+        ),
+    },
   ],
   imports: [
     TypeOrmModule.forFeature([RemoteSession, SupportRequest]),
@@ -78,7 +108,7 @@ import { RemoteSessionsService } from './remote-sessions.service';
     // Quien participa de verdad en cada sesion (sockets unidos a su room de
     // signaling). Mismo modulo que alimenta SignalingModule: misma instancia.
     SessionParticipationModule,
-    // Variables REMOTE_SESSION_* del cierre automatico.
+    // Variables REMOTE_SESSION_* del cierre automatico y las de ICE/TURN.
     ConfigModule,
     // Barrera de revocacion: el cierre automatico termina las sesiones vivas de
     // una identidad revocada.

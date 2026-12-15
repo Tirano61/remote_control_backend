@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "846f6c90-5271-4858-83c8-d616d8da10ab",
     "name": "remote_control_backend",
-    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.",
+    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1545,6 +1545,165 @@
               ]
             },
             "description": "Step 12a of the end-to-end flow.\n\nThe live session of the authenticated device, or { \"remoteSession\": null }.\n\"Live\" means CONNECTING or ACTIVE; a CLOSED session is never returned here.\n\nStores: remoteSessionId, when there is a live session."
+          },
+          "response": []
+        },
+        {
+          "name": "Get ICE configuration - Technician",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200, 409 or 429', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 409, 429]);",
+                  "});",
+                  "",
+                  "pm.test('The response must not be cached', function () {",
+                  "  pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');",
+                  "});",
+                  "",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('429 carries its stable code', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('ICE_CONFIG_RATE_LIMITED');",
+                  "  });",
+                  "}",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  const turn = body.iceServers.find(function (server) {",
+                  "    return server.username !== undefined;",
+                  "  });",
+                  "",
+                  "  pm.test('It has the shape of an RTCConfiguration', function () {",
+                  "    pm.expect(body.iceTransportPolicy).to.eql('all');",
+                  "    body.iceServers.forEach(function (server) {",
+                  "      pm.expect(server.urls).to.be.an('array').and.to.not.be.empty;",
+                  "    });",
+                  "  });",
+                  "",
+                  "  if (turn) {",
+                  "    pm.test('The TURN credential is for this end of this session', function () {",
+                  "      const parts = turn.username.split(':');",
+                  "",
+                  "      pm.expect(parts[1]).to.eql('technician-' + pm.environment.get('remoteSessionId'));",
+                  "      pm.expect(Date.parse(body.expiresAt)).to.eql(Number(parts[0]) * 1000);",
+                  "      pm.expect(turn.credential).to.be.a('string').and.to.not.be.empty;",
+                  "      pm.expect(body.ttlSeconds).to.be.above(0);",
+                  "    });",
+                  "  } else {",
+                  "    pm.test('Without TURN nothing expires', function () {",
+                  "      pm.expect(body.expiresAt).to.be.null;",
+                  "      pm.expect(body.ttlSeconds).to.be.null;",
+                  "    });",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/remote-sessions/{{remoteSessionId}}/ice-config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "remote-sessions",
+                "{{remoteSessionId}}",
+                "ice-config"
+              ]
+            },
+            "description": "Optional, any time between steps 11 and 14 of the end-to-end flow.\n\nThe STUN/TURN servers the technician uses to build the RTCPeerConnection of this\nsession. 404 if the session belongs to another technician (admin included).\n\nNo configuration on the backend answers iceServers [] with expiresAt and\nttlSeconds null. With TURN enabled, the TURN entry carries a temporary username\nand credential; running the request again issues another one.\n\n409 once the session is CLOSED. 429 with code ICE_CONFIG_RATE_LIMITED after 20\nrequests in a burst (then one every 3 s).\n\nStores nothing: the credential is never written to the environment."
+          },
+          "response": []
+        },
+        {
+          "name": "Get ICE configuration - Device",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200, 409 or 429', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 409, 429]);",
+                  "});",
+                  "",
+                  "pm.test('The response must not be cached', function () {",
+                  "  pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');",
+                  "});",
+                  "",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('429 carries its stable code', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('ICE_CONFIG_RATE_LIMITED');",
+                  "  });",
+                  "}",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  const turn = body.iceServers.find(function (server) {",
+                  "    return server.username !== undefined;",
+                  "  });",
+                  "",
+                  "  pm.test('It has the shape of an RTCConfiguration', function () {",
+                  "    pm.expect(body.iceTransportPolicy).to.eql('all');",
+                  "    body.iceServers.forEach(function (server) {",
+                  "      pm.expect(server.urls).to.be.an('array').and.to.not.be.empty;",
+                  "    });",
+                  "  });",
+                  "",
+                  "  if (turn) {",
+                  "    pm.test('The TURN credential is for this end of this session', function () {",
+                  "      const parts = turn.username.split(':');",
+                  "",
+                  "      pm.expect(parts[1]).to.eql('device-' + pm.environment.get('remoteSessionId'));",
+                  "      pm.expect(Date.parse(body.expiresAt)).to.eql(Number(parts[0]) * 1000);",
+                  "      pm.expect(turn.credential).to.be.a('string').and.to.not.be.empty;",
+                  "      pm.expect(body.ttlSeconds).to.be.above(0);",
+                  "    });",
+                  "  } else {",
+                  "    pm.test('Without TURN nothing expires', function () {",
+                  "      pm.expect(body.expiresAt).to.be.null;",
+                  "      pm.expect(body.ttlSeconds).to.be.null;",
+                  "    });",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{deviceToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/device/remote-sessions/{{remoteSessionId}}/ice-config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "remote-sessions",
+                "{{remoteSessionId}}",
+                "ice-config"
+              ]
+            },
+            "description": "Optional, any time between steps 11 and 14 of the end-to-end flow.\n\nThe same for the tablet, with its Device JWT and a credential of its own. 404 if\nthe session belongs to another device.\n\nNo configuration on the backend answers iceServers [] with expiresAt and\nttlSeconds null. With TURN enabled, the TURN entry carries a temporary username\nand credential; running the request again issues another one.\n\n409 once the session is CLOSED. 429 with code ICE_CONFIG_RATE_LIMITED after 20\nrequests in a burst (then one every 3 s).\n\nStores nothing: the credential is never written to the environment."
           },
           "response": []
         },
