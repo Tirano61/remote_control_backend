@@ -182,6 +182,12 @@ publications in a burst the backend answers `429` with
 15  List remote session history               06 - Remote sessions
 ```
 
+*Get ICE configuration - Technician* and *- Device* (06 - Remote sessions) are
+optional and can be sent any time between steps 11 and 14: the STUN/TURN servers of
+the session, with a temporary TURN credential if the backend has TURN enabled
+(see [../docs/ICE_TURN_CONFIGURATION.md](../docs/ICE_TURN_CONFIGURATION.md)). They
+store nothing, and answer `409` once the session is `CLOSED`.
+
 Step 13 is what `remote_control_web` sends once its `RTCPeerConnection` is
 connected and the `control` DataChannel is open: the session goes
 `CONNECTING -> ACTIVE` and the backend stamps `connectedAt`. It takes an empty

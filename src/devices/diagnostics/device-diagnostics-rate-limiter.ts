@@ -1,98 +1,28 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
+import {
+  TokenBucketLimit,
+  TokenBucketRateLimiter,
+} from '../../common/token-bucket-rate-limiter';
 
 /**
- * Limite de publicaciones de diagnostico por dispositivo.
- *
- * Cubeta de fichas: hasta {@link capacity} publicaciones seguidas y, despues, una
- * cada {@link refillIntervalMs}. Con los valores por defecto, 10 de golpe y 10
- * por minuto sostenidas.
+ * Limite de publicaciones de diagnostico por dispositivo: 10 de golpe y 10 por
+ * minuto sostenidas.
  *
  * No es la politica de publicacion de la tablet (esa es del cliente: al
  * autenticarse, ante un cambio relevante y con su propio limite). Es una red de
  * seguridad contra un cliente defectuoso o abusivo, holgada a proposito: un
  * dispositivo que publica al reconectarse solo la alcanza si ya envio mas de
- * {@link capacity} diagnosticos en el ultimo minuto.
+ * `capacity` diagnosticos en el ultimo minuto.
  */
-export interface DeviceDiagnosticsRateLimit {
-  capacity: number;
-  refillIntervalMs: number;
-}
+export const DEFAULT_DEVICE_DIAGNOSTICS_RATE_LIMIT: TokenBucketLimit = {
+  capacity: 10,
+  refillIntervalMs: 6_000,
+};
 
-export const DEFAULT_DEVICE_DIAGNOSTICS_RATE_LIMIT: DeviceDiagnosticsRateLimit =
-  {
-    capacity: 10,
-    refillIntervalMs: 6_000,
-  };
-
-/** Resultado de pedir una ficha. */
-export type DeviceDiagnosticsRateDecision =
-  | { allowed: true }
-  | { allowed: false; retryAfterMs: number };
-
-interface Bucket {
-  tokens: number;
-  /** Instante (ms) al que corresponde `tokens`. */
-  at: number;
-}
-
-/**
- * Cubetas en MEMORIA de esta instancia, por `deviceId` autenticado.
- *
- * Igual que la presencia: con varias instancias cada una llevaria su propia
- * cuenta. Una cubeta llena equivale a no tenerla, asi que se borra en cuanto
- * se rellena del todo: el mapa solo guarda dispositivos que publicaron hace
- * poco. Un reinicio del proceso devuelve todas las fichas.
- */
-export class DeviceDiagnosticsRateLimiter {
-  private readonly buckets = new Map<string, Bucket>();
-
-  constructor(
-    private readonly limit: DeviceDiagnosticsRateLimit = DEFAULT_DEVICE_DIAGNOSTICS_RATE_LIMIT,
-  ) {}
-
-  /** Consume una ficha de `deviceId` si la hay. Sincrono: sin carreras. */
-  tryConsume(
-    deviceId: string,
-    now: number = Date.now(),
-  ): DeviceDiagnosticsRateDecision {
-    const { capacity, refillIntervalMs } = this.limit;
-    const bucket = this.buckets.get(deviceId);
-
-    // Un reloj que retrocede no regala ni quita fichas.
-    const elapsed = bucket ? Math.max(0, now - bucket.at) : 0;
-    const tokens = bucket
-      ? Math.min(capacity, bucket.tokens + elapsed / refillIntervalMs)
-      : capacity;
-
-    if (tokens < 1) {
-      this.buckets.set(deviceId, { tokens, at: now });
-
-      return {
-        allowed: false,
-        retryAfterMs: Math.ceil((1 - tokens) * refillIntervalMs),
-      };
-    }
-
-    this.buckets.set(deviceId, { tokens: tokens - 1, at: now });
-
-    return { allowed: true };
-  }
-
-  /** Dispositivos con una cubeta que no esta llena. Para las pruebas. */
-  get size(): number {
-    this.prune(Date.now());
-    return this.buckets.size;
-  }
-
-  private prune(now: number): void {
-    const { capacity, refillIntervalMs } = this.limit;
-
-    for (const [deviceId, bucket] of this.buckets) {
-      const tokens =
-        bucket.tokens + Math.max(0, now - bucket.at) / refillIntervalMs;
-
-      if (tokens >= capacity) this.buckets.delete(deviceId);
-    }
+/** Cubetas por `deviceId` autenticado. Ver `TokenBucketRateLimiter`. */
+export class DeviceDiagnosticsRateLimiter extends TokenBucketRateLimiter {
+  constructor(limit: TokenBucketLimit = DEFAULT_DEVICE_DIAGNOSTICS_RATE_LIMIT) {
+    super(limit);
   }
 }
 
