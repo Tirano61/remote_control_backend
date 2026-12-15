@@ -12,7 +12,9 @@ remote_control_device   Flutter app running on the Android tablet
 remote_control_web      Flutter Web app used by technicians
 ```
 
-The realtime (Socket.IO) contract lives in [REALTIME.md](REALTIME.md).
+The realtime (Socket.IO) contract lives in [REALTIME.md](REALTIME.md). The
+configuration of STUN/TURN servers and the temporary TURN credentials are
+explained in [ICE_TURN_CONFIGURATION.md](ICE_TURN_CONFIGURATION.md).
 
 ---
 
@@ -117,7 +119,8 @@ A global `ValidationPipe` runs with `whitelist: true` and
       must not confirm that somebody else's resource exists.
 409 — The resource exists and belongs to the caller, but its current state
       does not allow the requested transition.
-429 — Rate limit reached (only POST /device/diagnostics, with a code).
+429 — Rate limit reached, always with a code (POST /device/diagnostics and the
+      two ice-config endpoints).
 500 — Unexpected server error.
 ```
 
@@ -140,6 +143,8 @@ REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
                              429     POST /device/diagnostics
+ICE_CONFIG_RATE_LIMITED      429     GET /remote-sessions/:id/ice-config
+                                     GET /device/remote-sessions/:id/ice-config
 ```
 
 These are the only application error codes the REST API emits today. Every
@@ -149,7 +154,9 @@ other error response has no `code` field. `USER_SELF_DEACTIVATION` and
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
 `DEVICE_DIAGNOSTICS_RATE_LIMITED` in
-[POST /device/diagnostics](#post-devicediagnostics).
+[POST /device/diagnostics](#post-devicediagnostics);
+`ICE_CONFIG_RATE_LIMITED` in
+[GET /remote-sessions/:id/ice-config](#get-remote-sessionsidice-config).
 
 The `/devices` Socket.IO handshake has its own codes (`DEVICE_AUTH_UNAUTHORIZED`,
 `DEVICE_AUTH_UNAVAILABLE`), carried in `connect_error`, not in an HTTP body. They
@@ -2068,6 +2075,48 @@ event is a change notification, not state: the web app answers it with
 back — if the technician is not connected the event is lost and the session is
 still `CLOSED`.
 
+## GET /device/remote-sessions/:id/ice-config
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT.
+
+Description:
+The ICE servers the tablet should use for the peer connection of this session,
+with a temporary TURN credential of its own when TURN is enabled. Same request,
+response and rules as the technician's endpoint, described in
+[GET /remote-sessions/:id/ice-config](#get-remote-sessionsidice-config); the
+device and the credential come from the Device JWT, and the TURN `username` names
+the device end (`<expiry>:device-<session id>`).
+
+Path params:
+
+```text
+id — remote session UUID
+```
+
+Request:
+No body and no query parameters.
+
+Response 200:
+Same shape as the technician's.
+
+Errors:
+
+```text
+400 — id is not a valid UUID.
+401 — Not authenticated as a device; device deactivated; credential revoked by a
+      re-enrollment. Also when that was confirmed while this request was being
+      processed: nothing is issued.
+404 — The session does not exist, or belongs to another device. Also when that
+      other device's session is already CLOSED.
+409 — The session of this device is CLOSED.
+429 — code ICE_CONFIG_RATE_LIMITED: too many requests from this device.
+```
+
 ---
 
 # Remote sessions — Web
@@ -2504,6 +2553,133 @@ session named by a `remote-session:closed` event. To recover "the session I have
 open right now", use `GET /remote-sessions/current` instead: it does not depend
 on the client remembering an id.
 
+## GET /remote-sessions/:id/ice-config
+
+```text
+CLIENT: remote_control_web
+```
+
+Authentication:
+User JWT — roles: `admin`, `tecnico`.
+
+Description:
+The ICE servers (STUN/TURN) to build the `RTCPeerConnection` of this session, with
+a temporary TURN credential for this participant when TURN is enabled on the
+backend. Available while the session is `CONNECTING` or `ACTIVE`, as many times as
+needed within the rate limit.
+
+It is optional and changes nothing: a client that never calls it negotiates as
+before, and calling it does not create or modify the session, emit events or take
+part in signaling.
+
+Configuration, credential format, renewal and the recommended use by each client:
+[ICE_TURN_CONFIGURATION.md](ICE_TURN_CONFIGURATION.md).
+
+Path params:
+
+```text
+id — remote session UUID
+```
+
+Request:
+No body and no query parameters. Anything sent there is not read.
+
+Response 200 — STUN and TURN configured:
+
+```json
+{
+  "iceServers": [
+    { "urls": ["stun:turn.example.net:3478"] },
+    {
+      "urls": [
+        "turn:turn.example.net:3478?transport=udp",
+        "turn:turn.example.net:3478?transport=tcp"
+      ],
+      "username": "1797345600:technician-3d1b9e64-9a0f-4c88-9d0a-6f2a5c7e8b10",
+      "credential": "Bem6JkDIklb7VHVg55zY5TCkcag="
+    }
+  ],
+  "iceTransportPolicy": "all",
+  "expiresAt": "2026-12-15T14:40:00.000Z",
+  "ttlSeconds": 3600
+}
+```
+
+(illustrative values)
+
+Response 200 — nothing configured, the default:
+
+```json
+{
+  "iceServers": [],
+  "iceTransportPolicy": "all",
+  "expiresAt": null,
+  "ttlSeconds": null
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `iceServers` | array | `RTCIceServer` objects, at most two: one with the STUN URLs and one with the TURN URLs, each present only if configured. Can be empty. |
+| `iceServers[].urls` | string[] | Always a list, even with one URL. |
+| `iceServers[].username`, `iceServers[].credential` | string | Only in the TURN entry. Opaque to the client. |
+| `iceTransportPolicy` | `"all"` | Always `all`. |
+| `expiresAt` | string (ISO 8601) or `null` | When the TURN credential expires, by the server clock. `null` when the response carries no credential: nothing in it expires. |
+| `ttlSeconds` | integer or `null` | The same validity counted from this response, for clients whose clock may be wrong. `null` in the same cases. |
+
+`iceServers` and `iceTransportPolicy` can be passed as they are to
+`RTCPeerConnection` / `createPeerConnection`.
+
+The response, and the `400`, `404`, `409` and `429` of this route, carry
+`Cache-Control: no-store`. Do not store, log or display the credential.
+
+Errors:
+
+```text
+400 — id is not a valid UUID.
+401 — Not authenticated; or the technician was deactivated (or its token
+      superseded) while this request was being processed. Nothing is issued.
+403 — Authenticated without role admin/tecnico.
+404 — The session does not exist, or belongs to another technician. Also when
+      that other technician's session is already CLOSED, and also for admin.
+409 — The session of this technician is CLOSED.
+429 — code ICE_CONFIG_RATE_LIMITED: too many requests from this technician.
+```
+
+`429` body:
+
+```json
+{
+  "statusCode": 429,
+  "code": "ICE_CONFIG_RATE_LIMITED",
+  "message": "Too many ICE configuration requests",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 3
+}
+```
+
+`retryAfterSeconds` (integer, at least `1`) is when the next request would be
+accepted. There is no `Retry-After` header.
+
+Notes:
+Ownership is the same as everywhere else in this group: an `admin` who is not the
+technician of the session gets `404`.
+
+The authority is re-read when the credential is issued, with the identity and the
+session rows locked: once a close, a deactivation or a re-enrollment has been
+confirmed, no request — not even one that was already in progress — issues a new
+credential.
+
+A credential **already issued** is not revoked by any of that: the TURN server
+accepts it until it expires. It only allows reserving a relay; access to the
+device is cut by the session close as always.
+
+Calling it again renews the credential for a **new** peer connection. It does not
+extend or repair one that is already established.
+
+Limit, per participant: 20 requests in a burst, then one every 3 s. It lives in
+the memory of the backend instance. The device has its own.
+
 ## POST /remote-sessions/:id/activate
 
 ```text
@@ -2824,6 +3000,12 @@ and the web app reads GET /support-requests.
 2b. GET   /remote-sessions/current        (User JWT, admin|tecnico)
           -> the web app recovers the session after an F5 or a reopen
 
+   Optional, by each end before it builds its peer connection:
+   GET    /remote-sessions/:id/ice-config         (User JWT, admin|tecnico)
+   GET    /device/remote-sessions/:id/ice-config  (Device JWT)
+          -> STUN/TURN servers, with a temporary TURN credential if enabled
+          -> 409 if the session is already CLOSED
+
 3. POST   /remote-sessions/:id/activate   (User JWT, admin|tecnico)
           sent by the web app once WebRTC is connected and the control
           DataChannel is open
@@ -2852,8 +3034,9 @@ and the web app reads GET /support-requests.
 ```
 
 Once the session exists, WebRTC negotiation happens over Socket.IO — see
-[REALTIME.md](REALTIME.md). No REST endpoint takes part in WebRTC and no
-Socket.IO message changes the status of a session: `ACTIVE` is written only by
+[REALTIME.md](REALTIME.md). No REST endpoint takes part in the
+negotiation (`ice-config` only provides the servers to use) and no Socket.IO
+message changes the status of a session: `ACTIVE` is written only by
 `POST /remote-sessions/:id/activate`, which is the technician reporting what
 WebRTC did. Step 3 is not a precondition for signaling or for closing.
 
