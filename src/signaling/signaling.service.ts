@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ClassConstructor, plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { In, Repository } from 'typeorm';
+import { TokenBucketRateLimiter } from '../common/token-bucket-rate-limiter';
 import { RemoteSession } from '../remote-sessions/entities/remote-session.entity';
 import { ACTIVE_REMOTE_SESSION_STATUSES } from '../remote-sessions/enums/remote-session-status.enum';
 import { JoinRemoteSessionDto } from './dto/join-remote-session.dto';
@@ -23,6 +24,7 @@ import {
 } from './interfaces/signaling-participant.interface';
 import { SessionParticipationService } from './participation/session-participation.service';
 import { SignalingRealtimeService } from './realtime/signaling-realtime.service';
+import { SIGNALING_RATE_LIMIT } from './signaling-rate-limit';
 import {
   REMOTE_SESSION_PEER_JOINED_EVENT,
   remoteSessionRoom,
@@ -55,6 +57,10 @@ import {
 @Injectable()
 export class SignalingService {
   private readonly logger = new Logger(SignalingService.name);
+
+  private readonly rateLimiter = new TokenBucketRateLimiter(
+    SIGNALING_RATE_LIMIT,
+  );
 
   constructor(
     @InjectRepository(RemoteSession)
@@ -93,6 +99,10 @@ export class SignalingService {
     identity: SignalingIdentity,
     payload: unknown,
   ): Promise<JoinRemoteSessionAck> {
+    // Antes de tocar nada: un join de mas no saca al socket de su sesion.
+    if (this.isRateLimited(identity))
+      return joinRejected(SignalingErrorCode.RATE_LIMITED);
+
     const dto = await this.toDto(JoinRemoteSessionDto, payload);
 
     if (!dto) return joinRejected(SignalingErrorCode.INVALID_PAYLOAD);
@@ -209,6 +219,9 @@ export class SignalingService {
     identity: SignalingIdentity,
     payload: unknown,
   ): Promise<SignalingRelayAck> {
+    if (this.isRateLimited(identity))
+      return relayRejected(SignalingErrorCode.RATE_LIMITED);
+
     const dto = await this.toDto(WebrtcIceCandidateDto, payload);
 
     if (!dto) return relayRejected(SignalingErrorCode.INVALID_PAYLOAD);
@@ -295,6 +308,9 @@ export class SignalingService {
     payload: unknown,
     event: string,
   ): Promise<SignalingRelayAck> {
+    if (this.isRateLimited(identity))
+      return relayRejected(SignalingErrorCode.RATE_LIMITED);
+
     const dto = await this.toDto(WebrtcSdpDto, payload);
 
     if (!dto) return relayRejected(SignalingErrorCode.INVALID_PAYLOAD);
@@ -320,6 +336,13 @@ export class SignalingService {
       event,
       relayed,
     );
+  }
+
+  /** Sincrono y sin I/O: descartar un mensaje no cuesta ninguna consulta. */
+  private isRateLimited(identity: SignalingIdentity): boolean {
+    return !this.rateLimiter.tryConsume(
+      `${identity.participant}:${identity.id}`,
+    ).allowed;
   }
 
   /**

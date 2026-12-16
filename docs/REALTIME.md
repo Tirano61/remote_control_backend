@@ -29,6 +29,10 @@ They run on the same Socket.IO server, on the same port as the HTTP API, at the
 default Socket.IO path (`/socket.io`). They are separate namespaces and never
 mix: a device never joins `/technicians` and a technician never joins `/devices`.
 
+Nobody can connect to the root namespace (`/`): it answers `connect_error` with
+`Unauthorized`, also with a valid token. The server does not serve the client
+library (`/socket.io/socket.io.js`).
+
 What realtime is used for today:
 
 ```text
@@ -61,7 +65,8 @@ What realtime is **not** used for:
 
 CORS for Socket.IO is configured on the **server**, not per namespace, from
 `SOCKET_IO_CORS_ORIGINS` (falling back to `CORS_ORIGINS`, and then to a local
-development list). It matters for `remote_control_web`, which is a browser. The
+development list; with `NODE_ENV=production` there is no such list and the backend
+does not start without `CORS_ORIGINS`). It matters for `remote_control_web`, which is a browser. The
 Android client is not a browser and is unaffected.
 
 ### Heartbeat
@@ -72,6 +77,14 @@ to every client in the Engine.IO handshake. Clients configure nothing. With
 these values a connection that dies without a clean close is detected at most
 ~20 s after the network drops — see
 [Heartbeat and dead-connection detection](#heartbeat-and-dead-connection-detection).
+
+### Size of a message
+
+`131072` bytes, announced as `maxPayload` in the Engine.IO handshake. A larger
+message **closes the connection** (`transport close`) and gets no ACK. The largest
+valid payload, an SDP of 32768 characters, fits with room to spare, so a client that
+respects the documented field limits never reaches it: a field over its own limit but
+within this one is still answered `INVALID_PAYLOAD`.
 
 ### Identity is never taken from a payload
 
@@ -1235,7 +1248,8 @@ ACK — rejected:
 ```
 
 A rejected ACK carries no `peerJoined`: without a join there is no readiness to
-report. Possible `error` values: `INVALID_PAYLOAD`, `UNAUTHORIZED`.
+report. Possible `error` values: `INVALID_PAYLOAD`, `UNAUTHORIZED`,
+`RATE_LIMITED`.
 
 Preconditions for a successful join:
 
@@ -1261,6 +1275,7 @@ Behaviour when joining while already joined elsewhere:
 
 ```text
 payload invalid       -> INVALID_PAYLOAD; the socket KEEPS its current session
+too many messages     -> RATE_LIMITED; the socket KEEPS its current session
 payload valid, join OK-> the socket leaves the old session and joins the new one
 payload valid, denied -> the socket has ALREADY left the old session and ends up
                          with no session at all; it must join again
@@ -1500,7 +1515,7 @@ Rejected:
 ```
 
 Possible `error` values: `INVALID_PAYLOAD`, `NOT_JOINED`, `UNAUTHORIZED`,
-`UNAVAILABLE`.
+`UNAVAILABLE`, `RATE_LIMITED`.
 
 `delivered: true` means the message was handed to the peer's namespace — **not**
 that anybody received it. If the other end has not joined the session yet, the
@@ -1562,7 +1577,18 @@ UNAUTHORIZED     The session does not exist, is CLOSED, or belongs to another
 UNAVAILABLE      The destination namespace is not registered in the server yet,
                  so the message could not be handed over. A transient
                  server-side condition, not a client error.
+
+RATE_LIMITED     Too many messages from this identity. The message was dropped
+                 without checking anything else: not relayed, and the socket
+                 keeps the session it was joined to.
 ```
+
+**Rate limit.** `remote-session:join` and the three `webrtc:*` share 300 messages in a
+row and, after that, 20 per second. They are counted per identity (the device, or the
+technician with all their tabs), so reconnecting does not reset them. It is a safety
+net, not a pace to adapt to: a negotiation takes a few dozen messages per end, so
+several in a row fit. A client needs no logic for it; an unknown code is already a
+refusal.
 
 These codes are the stable part of the contract — clients must branch on
 `error`, never on a human-readable string.
@@ -1876,7 +1902,7 @@ connection and expects the client's `PONG`. Both values are announced to every
 client in the Engine.IO handshake (the `OPEN` packet), whatever the namespace:
 
 ```text
-0{"sid":"…","upgrades":["websocket"],"pingInterval":10000,"pingTimeout":10000,"maxPayload":1000000}
+0{"sid":"…","upgrades":["websocket"],"pingInterval":10000,"pingTimeout":10000,"maxPayload":131072}
 ```
 
 | Variable | Default | Meaning |
@@ -1889,8 +1915,8 @@ takes its default, and an invalid value prevents the backend from starting. They
 are server settings, read once at startup — not part of any payload. Before
 this change the server used the Socket.IO defaults, `25000` / `20000`.
 
-Nothing else changes: no namespace, event, payload, ACK, error code, transport
-(`websocket` upgrade, `maxPayload`) or authentication rule. There is **no
+Nothing else depends on them: no namespace, event, payload, ACK, error code,
+transport or authentication rule. There is **no
 application-level heartbeat event**: the only liveness signal is the Engine.IO
 `PING`/`PONG`, which the client packages answer by themselves.
 
