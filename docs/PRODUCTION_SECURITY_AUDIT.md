@@ -1,0 +1,255 @@
+# Security audit before the first public deployment
+
+2026-12-16, on `main` at `940c6f0`. Branch `feature/backend-production-security`.
+
+Nothing was run on the VPS, on GitHub or against Neon. Every result comes from a
+throwaway PostgreSQL and a throwaway Ubuntu 24.04.
+
+**Result.** No known vulnerability is left in what is deployed, and every finding in the
+code is fixed. What was left as it is, on purpose, is in
+[Accepted risks](#accepted-risks). Before opening the server there are
+[four things only the owner can do](#before-opening-the-server).
+
+* What was wrong and is fixed: [Findings](#findings).
+* What is left, and why: [Accepted risks](#accepted-risks).
+
+---
+
+## Findings
+
+| | Severity | What could happen | Now |
+|---|---|---|---|
+| 1 | **High** | One anonymous `POST /auth/login` with a 60 KB password stopped the whole backend for 3 s, tablets included; with the 100 KB the server accepts, 9 s. `npm audit` does not see it: it was our regular expression | 17 ms |
+| 2 | **High** | 27 known vulnerabilities in the production dependencies, several exploitable from the Internet without a token | [0](#dependencies) |
+| 3 | Medium | Unlimited attempts on the three public endpoints that check a secret | [Limits](#attempt-and-message-limits) |
+| 4 | Medium | The root namespace of Socket.IO accepted anybody, and any connection could hold 1 MB before authenticating: a few hundred exhaust the memory of the service | Refused; 128 KB |
+| 5 | Medium | Production started with development CORS origins, with the secrets published in `.env.template`, or with PostgreSQL unencrypted | [Does not start](#production-configuration) |
+| 6 | Medium | Resetting a stolen administrator password did not expel whoever was already in: they could renew their token forever | Previous tokens stop working |
+| 7 | Medium | One tablet could take the whole PostgreSQL pool with signaling messages (three queries each) | [Limits](#attempt-and-message-limits) |
+| 8 | Medium | `.env.template` proposed an administrator with a known email and password | Empty |
+| 9 | Low | A query rejected by PostgreSQL left emails and password hashes in the log | Only code, table, constraint and trace |
+| 10 | Low | The time of a login told which emails exist (40 ms against 1) | Same time |
+| 11 | Low | `GET /auth/check-status` could leave the token in the browser's disk cache | `no-store` |
+| 12 | Low | `"@nestjs/mapped-types": "*"` would have installed an incompatible major version | Bounded |
+| 13 | Low | `POST /device/diagnostics` without a body answered `500` | `400`, as documented |
+| 14 | Info | `X-Powered-By`, and the Socket.IO client served to anybody | Removed |
+
+What was already right: registration, roles, ownership of sessions, revocation, the
+separation between users and devices, the schema in production and the deployment key.
+
+---
+
+## Dependencies
+
+| | Before | After |
+|---|---|---|
+| `npm audit --omit=dev` | 27: 3 critical, 16 high, 7 moderate, 1 low | **0** |
+| `npm audit` | 80: 6 critical, 26 high, 42 moderate, 6 low | 29: 2 high, 27 moderate |
+
+### Which ones mattered
+
+| Package | Before → after | Reachable here |
+|---|---|---|
+| `ws`, `engine.io`, `socket.io-parser`, `socket.io-adapter` | 8.17.1 → 8.23.1, 6.6.4 → 6.6.13, 4.2.4 → 4.2.7, 2.5.5 → 2.5.9 | **Yes, without a token**: memory exhaustion and crashes through `/socket.io` |
+| `body-parser`, `qs` | 2.2.0 → 2.4.0, 6.14.0 → 6.17.1 | **Yes, without a token**: the body of any request |
+| `validator` | 13.15.15 → 13.15.35 | Partly: length checks. `isURL` is not used |
+| `proxy-addr` | 2.0.7 → 2.0.8 | Not before. It would be now: the limits trust the proxy |
+| `multer`, `file-type`, `path-to-regexp` | 2.0.1 → 2.5.0, 21.0.0 → 21.3.4, 8.2.0 → 8.4.2 | No: no file uploads, and the route patterns are ours |
+| `jws`, `lodash`, `uuid`, `semver`, `sha.js` | 3.2.2 → 4.0.1, 4.17.21 → 4.18.1, 11.1.0 → 11.1.1, 7.7.2 → 7.8.6, 2.4.11 → 2.4.12 | No: the vulnerable functions are not called with client data |
+| `typeorm` | 0.3.25 → 0.3.31 | No: MySQL, or development commands |
+| `cross-spawn`, `diff`, `fflate`, `glob`, `minimatch`, `brace-expansion` | updated or gone | No: tools, or code that never runs |
+
+### What changed
+
+* Everything stays in the same major version: NestJS 11.1.3 → 11.2.12, `pg` 8.16.3 →
+  8.23.1, `socket.io` 4.8.1 → 4.8.3 (the one NestJS fixes).
+* No version published less than a week before. NestJS 11.2.14 and `ws` 8.23.3 came out
+  on the day of the audit and were left out.
+* `openai` and `pgvector` removed, and `@swc/cli` and `@swc/core` in development: nothing
+  used them.
+* **One override.** TypeORM 0.3 depends on `glob` 10, which has no fix. The application
+  never calls it (entities are passed as classes); `npm run schema:diff` does, and was
+  run with the replacement. Remove it when moving to TypeORM 1.
+* The only code the updates required was a type in `device-auth.module.ts`.
+
+### What is left
+
+29 advisories, **only in development tools**: `jest`, `@nestjs/cli` and
+`typescript-eslint` (`glob`, `minimatch`), and `socket.io-client`, used by the tests
+(`ws`). None is in the package that is deployed, and none receives data from a client.
+Fixing them means a major version of Jest or of the NestJS CLI, or a version of
+`engine.io-client` that was five days old.
+
+---
+
+## User registration
+
+`POST /auth/register` was **already closed**: it needs an `admin` token. Anonymous,
+`401`; a technician, `403`; a tablet, `401`. Nothing had to change in it.
+
+* **Roles.** No endpoint changes the roles of an account, and they are read from
+  PostgreSQL in every request: writing them in a token does nothing.
+* **The first administrator** is created from the console with `npm run bootstrap:admin`,
+  and only if there is none. There is no default account and no public moment during the
+  deployment. Steps:
+  [GITHUB_ACTIONS_DEPLOYMENT.md](GITHUB_ACTIONS_DEPLOYMENT.md#5-the-first-deployment).
+
+---
+
+## Authentication and authorization
+
+33 routes. **Five are public on purpose**: the two logins, the activation of a tablet and
+the two health checks. The rest answer `401` without a token, or with one that is
+expired, unsigned, or signed with another secret.
+
+`test/security.db-spec.ts` does not list the routes: it reads them from the server. A new
+one without `@Auth()` or `@DeviceAuth()` makes it fail.
+
+| | |
+|---|---|
+| Users and devices | No route accepts both tokens, and neither opens the namespace of the other |
+| An account without the technician role | Only `GET /auth/check-status` |
+| Somebody else's session | `404` to read, activate, close or ask for ICE/TURN. Also for an `admin` |
+| Somebody else's request, from a tablet | `404` |
+| History | A technician sees only their own; asking for another's is `403` |
+| `:id` | Always a validated UUID |
+| SQL | All parameters are bound. No client text reaches a query or an `ORDER BY` |
+| Revocation | Deactivated technicians and re-enrolled or deactivated tablets lose REST, sockets, the live session and new TURN credentials at once. Covered by the existing suites |
+
+---
+
+## Socket.IO
+
+* Nobody is in any namespace without a valid token. Only `auth.token` is read.
+* The server chooses the rooms. A client that knows the UUID of another session, or the
+  internal name of a room, gets `UNAUTHORIZED`, `NOT_JOINED` or `INVALID_PAYLOAD`, and
+  nothing reaches the real participants.
+* Every `remote-session:join` and `webrtc:*` checks PostgreSQL again: closing a session or
+  revoking an identity cuts it immediately.
+* A message nested until the stack overflows is answered with an error; the process goes
+  on.
+
+---
+
+## Attempt and message limits
+
+| | In a row | Then | Counted by |
+|---|---|---|---|
+| `POST /auth/login` | 10 | 10 per minute | source address |
+| `POST /device-enrollment/activate` | 10 | 10 per minute | source address, plus 5 failures per code |
+| `POST /device-auth/login` | 60 | 60 per minute | source address |
+| Signaling | 300 | 20 per second | device or technician |
+| `POST /device/diagnostics`, ice-config | 10, 20 | already existed | device or technician |
+| Nginx, any route | 200 | 20 per second, 200 connections | source address |
+
+* A negotiation takes a few dozen messages. With the Socket.IO library of the clients,
+  120 ICE candidates from each end at once were all delivered.
+* The address comes from `X-Forwarded-For` only when the connection arrives through
+  loopback, that is, from Nginx, which overwrites whatever the client sent.
+
+---
+
+## Production configuration
+
+With `NODE_ENV=production` the backend **does not start**, and says which variable
+without printing its value, when:
+
+* `CORS_ORIGINS` is empty, or has something other than `https://` origins;
+* `JWT_SECRET_KEY` or `DEVICE_JWT_SECRET` is missing or has fewer than 32 characters, or
+  both are the same;
+* PostgreSQL is in another machine and the connection is not encrypted, or the
+  certificate is not validated;
+* `DATABASE_SYNCHRONIZE=true`.
+
+Without `LISTEN_ADDRESS` it only listens on loopback. `DEVICE_JWT_EXPIRES_IN` needs a unit
+in any environment. Development works as before.
+
+There is no Swagger. Error responses carry no trace, query or configuration.
+
+---
+
+## PostgreSQL and Neon
+
+Neon was not touched or read.
+
+* In production the backend runs no DDL: checked in the log of PostgreSQL through every
+  deployment and rollback of the lab. There are no migrations at start.
+* GitHub Actions has no credential of Neon; its PostgreSQL is born and dies with each run.
+  The tests refuse an address that is not local.
+* Closing a session, revoking and re-enrolling happen in one transaction, under the same
+  locks.
+* Use `sslmode=verify-full`. `require` does the same today, but stops validating the
+  certificate in the next major version of `pg`.
+
+---
+
+## Contracts
+
+Compatible: both applications already treat an unknown code as a refusal.
+
+| | |
+|---|---|
+| [ENDPOINTS.md](ENDPOINTS.md#public-endpoints-and-attempts) | `429 AUTH_RATE_LIMITED` in the three public endpoints. `no-store` in `check-status` |
+| [REALTIME.md](REALTIME.md#signaling-error-codes) | `RATE_LIMITED` in the signaling ACK. `maxPayload` 131072. Root namespace closed |
+
+The console shows a generic server error on a `429` at login. Saying "too many attempts,
+wait N seconds" would be an improvement of `remote_control_web`.
+
+---
+
+## Before opening the server
+
+These are not in the code.
+
+1. **Separate the databases.** Today development and production share the one in Neon. A
+   development backend changes its schema and closes the assistances of production.
+2. **Review the administrators in the production database.** The password that
+   `.env.template` proposed is in the Git history. If an account was ever created with it,
+   or with any development password, change it with `npm run reset:admin-password` and
+   deactivate the test accounts.
+3. **New secrets** for production, generated on the server. Not the development ones.
+4. **HTTPS.** Domain, certificate and the Nginx example with its limits. Port 3000 is never
+   opened, and the applications never use `http://`.
+
+---
+
+## Accepted risks
+
+| Risk | Why it is accepted, and what would change it |
+|---|---|
+| Guessing a password from many addresses at once | The limit is per address. Blocking the account would let anybody lock out an administrator. Long passwords are the defence: the minimum is 6 characters, and raising it to 12 for new accounts is recommended |
+| A technician cannot change their password | There is no such operation. If one leaks: deactivate the account and create another |
+| A user token renews without limit | It ends by deactivating the account or, for an administrator, resetting the password. A maximum session age would be a change of contract |
+| Any technician can manage and re-enroll any tablet, and see every request | It is the design: one team, all trusted. It would change with customers or groups |
+| An idle console keeps its socket after its token expires | It only receives notices of the queue and of presence. Any message it sends is checked again |
+| An issued TURN credential works until it expires | Limitation of coturn. [COTURN_SECURITY.md](COTURN_SECURITY.md) |
+| Limits and revocation live in memory | There is one instance. With two, they have to be shared first |
+| `GET /devices` and `GET /support-requests` are not paginated | Only for technicians. With thousands of rows they need it |
+| A connection that never joins a namespace lasts 45 s | Lowering it would cut tablets while Neon wakes up. Nginx limits them per address |
+
+---
+
+## Recommendations
+
+* Run `npm audit --omit=dev` every month, and before each deployment.
+* `Strict-Transport-Security` in Nginx, once the domain is final.
+* Alert on repeated `429` and `401` in the log of Nginx.
+* Give the role in `DATABASE_URL` no permission to change tables.
+
+---
+
+## What was verified
+
+| | |
+|---|---|
+| Unit tests | 1120 (69 new), on Windows and Linux |
+| PostgreSQL tests | 229 (21 new), on Windows and Linux |
+| Do they detect it? | Each of 20 protections was removed; a test failed every time |
+| Lint, build | No errors or warnings |
+| The `verify` job of GitHub Actions | Its steps, in order, on Ubuntu 24.04 and Node 24.24 with the same PostgreSQL image |
+| `infra/backend/lab/lab.sh` | 109 checks, 0 failures: the 107 of the deployment and 2 new ones, that the login limit works through Nginx and that forging `X-Forwarded-For` does not avoid it |
+| Nginx example | 150 tablets of one address connecting at once, all served; of 600 requests at once, 396 refused |
+| Real clients | A whole assistance with `socket_io_client` 3.1.6, the library of both applications, against the backend in production mode |
+
+**Not verified**: the applications themselves, GitHub Actions, the VPS, Neon, the real
+domain and certificate, and load. The first deployment is that test.

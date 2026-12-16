@@ -507,7 +507,7 @@ Node 24.24, coturn 4.19.2), on a development computer:
 
 * The steps of `verify`, in order and in a clean clone: lint, unit tests, PostgreSQL
   tests on the same image, build, package and start.
-* `infra/backend/lab/lab.sh`, 107 checks, with the same scripts the workflow and the VPS
+* `infra/backend/lab/lab.sh`, 109 checks, with the same scripts the workflow and the VPS
   use:
 
   | | |
@@ -524,6 +524,7 @@ Node 24.24, coturn 4.19.2), on a development computer:
   | Variables | the same file after every deployment |
   | Schema | no DDL in PostgreSQL's log after creating it |
   | Secrets | none of the planted values in any log or package |
+  | Login limit | applied through Nginx, also when the client forges its address |
   | Isolation | same Nginx process and same coturn container; SSH and firewall unchanged |
 
 * A technician and a tablet (Socket.IO clients) through Nginx with an `ACTIVE` session,
