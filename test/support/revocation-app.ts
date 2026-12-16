@@ -1,6 +1,7 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { randomInt, randomUUID } from 'crypto';
@@ -15,11 +16,13 @@ import { User } from '../../src/auth/entities/user.entity';
 import { UserAdministrationModule } from '../../src/auth/users/user-administration.module';
 import { ValidRoles } from '../../src/auth/interfaces/valid-roles';
 import { resolveDatabaseSsl } from '../../src/config/database.config';
+import { configureHttpApp } from '../../src/config/http-app.config';
 import { DEFAULT_SOCKET_IO_HEARTBEAT_CONFIG } from '../../src/config/socket-io-heartbeat.config';
 import { SocketIoAdapter } from '../../src/config/socket-io.adapter';
 import { DeviceCredentialsService } from '../../src/devices/auth/device-credentials.service';
 import { DevicesModule } from '../../src/devices/devices.module';
 import { Device } from '../../src/devices/entities/device.entity';
+import { HealthModule } from '../../src/health/health.module';
 import { RemoteSession } from '../../src/remote-sessions/entities/remote-session.entity';
 import { RemoteSessionsModule } from '../../src/remote-sessions/remote-sessions.module';
 import { SignalingModule } from '../../src/signaling/signaling.module';
@@ -147,6 +150,13 @@ export interface RevocationAppOptions {
   onQuery?: (query: string, parameters?: unknown[]) => void;
 }
 
+/**
+ * Direccion de origen distinta en cada llamada, como la pondria Nginx. Las pruebas
+ * dan de alta en un segundo mas tablets de las que admite una sola direccion.
+ */
+const anotherClient = (): string =>
+  `198.18.${randomInt(0, 256)}.${randomInt(0, 256)}`;
+
 /** Logger de TypeORM que solo entrega las sentencias a `onQuery`. */
 const queryListener = (
   onQuery: (query: string, parameters?: unknown[]) => void,
@@ -217,25 +227,25 @@ export const startRevocationApp = async (
       SupportRequestsModule,
       RemoteSessionsModule,
       SignalingModule,
+      HealthModule,
     ],
   }).compile();
 
-  const app = moduleRef.createNestApplication();
+  const app = moduleRef.createNestApplication<NestExpressApplication>();
   app.useLogger(['error']);
 
+  const origins = ['http://localhost:5173'];
   const adapter = new ObservedSocketIoAdapter(
     app,
-    ['http://localhost:5173'],
+    origins,
     DEFAULT_SOCKET_IO_HEARTBEAT_CONFIG,
   );
   app.useWebSocketAdapter(adapter);
-  app.useGlobalPipes(
-    new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }),
-  );
+  configureHttpApp(app, origins);
 
   await app.listen(0, '127.0.0.1');
 
-  const http = app.getHttpServer() as HttpServer;
+  const http = app.getHttpServer();
   const { port } = http.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
   const dataSource = app.get(DataSource);
@@ -308,6 +318,7 @@ export const startRevocationApp = async (
   ): Promise<string> => {
     const response = await request(http)
       .post('/device-auth/login')
+      .set('X-Forwarded-For', anotherClient())
       .send({ deviceId, deviceSecret })
       .expect(200);
 
@@ -375,6 +386,7 @@ export const startRevocationApp = async (
 
       const activation = await request(http)
         .post('/device-enrollment/activate')
+        .set('X-Forwarded-For', anotherClient())
         .send({
           publicId: device.publicId,
           code: (code.body as { enrollmentCode: string }).enrollmentCode,
