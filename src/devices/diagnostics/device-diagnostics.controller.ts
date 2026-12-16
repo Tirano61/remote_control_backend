@@ -28,11 +28,13 @@ export class DeviceDiagnosticsController {
   publish(
     @GetDevice('id') deviceId: string,
     @GetDeviceCredentialId() credentialId: string,
-    @Body() dto: PublishDeviceDiagnosticsDto,
+    @Body() dto?: PublishDeviceDiagnosticsDto,
   ) {
     return this.deviceDiagnosticsService.publish(
       { deviceId, credentialId },
-      dto,
+      // Con todos los campos opcionales, sin cuerpo la validacion no falla y el
+      // DTO llega `undefined`: es como `{}`, un 400, y no un 500.
+      dto ?? {},
     );
   }
 }
