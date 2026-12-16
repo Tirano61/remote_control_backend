@@ -1,0 +1,3 @@
+# Los leen bash, systemd, sudo y nginx en Linux: un CRLF los rompe. El checkout en
+# Windows tampoco debe convertirlos.
+* text eol=lf

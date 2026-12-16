@@ -3,8 +3,12 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module';
 import { UserAdministrationModule } from './auth/users/user-administration.module';
-import { buildTypeOrmOptions } from './config/database.config';
+import {
+  buildTypeOrmOptions,
+  DATABASE_SYNCHRONIZE_ENV,
+} from './config/database.config';
 import { DevicesModule } from './devices/devices.module';
+import { HealthModule } from './health/health.module';
 import { RemoteSessionsModule } from './remote-sessions/remote-sessions.module';
 import { SignalingModule } from './signaling/signaling.module';
 import { SupportRequestsModule } from './support-requests/support-requests.module';
@@ -22,6 +26,10 @@ import { SupportRequestsModule } from './support-requests/support-requests.modul
       useFactory: (configService: ConfigService) =>
         buildTypeOrmOptions({
           DATABASE_URL: configService.get<string>('DATABASE_URL'),
+          NODE_ENV: configService.get<string>('NODE_ENV'),
+          [DATABASE_SYNCHRONIZE_ENV]: configService.get<string>(
+            DATABASE_SYNCHRONIZE_ENV,
+          ),
         }),
     }),
     AuthModule,
@@ -31,6 +39,8 @@ import { SupportRequestsModule } from './support-requests/support-requests.modul
     SupportRequestsModule,
     RemoteSessionsModule,
     SignalingModule,
+    // `GET /health` y `GET /health/ready`, sin autenticacion.
+    HealthModule,
   ],
   controllers: [],
   providers: [],

@@ -1,0 +1,230 @@
+#!/bin/bash
+#
+# Lo unico que puede ejecutar la clave SSH de GitHub Actions en el servidor: esta en
+# `command=` de su authorized_keys, sin shell, terminal ni tuneles.
+#
+#   upload SHA SHA256   recibe el artefacto por la entrada estandar y lo instala
+#   activate SHA        pone en marcha una release instalada; si falla, vuelve
+#   status              release activa, estado del servicio e historial
+#
+# Como root, en el propio servidor, sirve tambien para volver a mano a una release:
+#   rc-backend-deploy status
+#   rc-backend-deploy activate SHA
+#
+# `activate` sale con:
+#    0  la release pedida esta activa y lista
+#   10  fallo, y la anterior esta activa y lista
+#   11  fallo, y la anterior tampoco quedo lista
+#   12  fallo, y no habia una anterior que hubiera funcionado
+#    1  no se llego a cambiar nada
+#
+# No lee las variables del backend (no puede) ni sus logs: solo dice donde mirar,
+# porque su salida acaba en GitHub.
+
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 022
+
+readonly DEPLOY_USER=deploy
+readonly SERVICE=remote-control-backend.service
+readonly BASE=/opt/teamviewer-propio/backend
+readonly RELEASES=$BASE/releases
+readonly SHARED=$BASE/shared
+readonly READY_URL=http://127.0.0.1:3000/health/ready
+# Arrancar incluye hasta 30 s de reintentos de TypeORM si Neon esta despertando.
+readonly READY_TIMEOUT=90
+# Y tiene que seguir en pie un rato: hay fallos que no son inmediatos.
+readonly SETTLE=10
+readonly KEEP=5
+readonly MAX_MIB=200
+readonly MIN_FREE_MIB=1024
+
+# Si se corta la conexion a mitad de `activate`, hay que terminar igual: quedarse
+# entre el cambio de release y su comprobacion seria lo peor.
+trap '' HUP PIPE
+
+say() { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*" 2>/dev/null || :; }
+die() { say "ERROR: $*"; exit 1; }
+
+is_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
+
+active() { basename "$(readlink "$BASE/current" 2>/dev/null)" 2>/dev/null; }
+
+record() { # SHA resultado
+  printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >>"$SHARED/deployments.log"
+  logger -t rc-backend-deploy -- "$1 $2"
+}
+
+lock() {
+  exec 9>"$SHARED/deploy.lock" || die 'no se pudo abrir el cerrojo'
+  flock -n 9 || die 'hay otro despliegue en marcha'
+}
+
+# --- upload ------------------------------------------------------------------
+
+upload() {
+  local sha=$1 digest=$2 free staging
+  lock
+
+  if [ -d "$RELEASES/$sha" ]; then
+    cat >/dev/null
+    # Una release instalada no cambia nunca: puede ser la que esta en marcha.
+    [ "$(cat "$RELEASES/$sha/.artifact-sha256")" = "$digest" ] ||
+      die "la release $sha ya esta instalada con otro contenido"
+    say "La release $sha ya estaba instalada"
+    return 0
+  fi
+
+  free=$(df --output=avail -m "$RELEASES" | tail -n 1)
+  [ "$free" -ge "$MIN_FREE_MIB" ] || die "quedan $free MiB libres en el disco"
+
+  staging=$(mktemp -d "$RELEASES/.incoming.XXXXXX") || die 'no se pudo crear el directorio temporal'
+  # shellcheck disable=SC2064
+  trap "rm -rf '$staging'" EXIT
+
+  head -c $((MAX_MIB * 1024 * 1024)) >"$staging/artifact.tar.gz"
+  # Cubre tambien una transferencia cortada o demasiado grande.
+  printf '%s  %s\n' "$digest" "$staging/artifact.tar.gz" | sha256sum --check --status ||
+    die 'el artefacto recibido no es el que se construyo'
+
+  mkdir "$staging/release"
+  tar -xzf "$staging/artifact.tar.gz" -C "$staging/release" --no-same-owner --no-same-permissions ||
+    die 'el artefacto no se pudo extraer'
+
+  grep -qx "commit $sha" "$staging/release/RELEASE" ||
+    die "el artefacto no corresponde al commit $sha"
+  # Los modulos nativos se instalaron para un Node y una arquitectura concretos.
+  grep -qx "platform $(node -p '`${process.platform}-${process.arch} abi-${process.versions.modules}`')" \
+    "$staging/release/RELEASE" || die 'el artefacto es de otra version de Node o arquitectura'
+  [ -f "$staging/release/dist/main.js" ] || die 'el artefacto no contiene dist/main.js'
+
+  printf '%s\n' "$digest" >"$staging/release/.artifact-sha256"
+  mv -T "$staging/release" "$RELEASES/$sha" || die 'no se pudo instalar la release'
+  # Sin fiarse de los permisos que traiga el archivo: rc-backend tiene que poder leer.
+  # El resto de usuarios no pasa de $BASE.
+  chmod -R a+rX,a-w "$RELEASES/$sha"
+  say "Release $sha instalada"
+}
+
+# --- activate ----------------------------------------------------------------
+
+unit() { systemctl show "$SERVICE" -P "$1"; }
+
+ready() { curl --noproxy '*' -fsS -m 5 -o /dev/null "$READY_URL" 2>/dev/null; }
+
+# Lista, y la MISMA ejecucion un rato despues. Un reinicio de systemd entre medias es
+# una caida, aunque vuelva a responder.
+wait_ready() {
+  local started=$SECONDS restarts pid
+  restarts=$(unit NRestarts)
+
+  until ready; do
+    [ "$(unit NRestarts)" = "$restarts" ] || { say 'El proceso termino al arrancar'; return 1; }
+    [ $((SECONDS - started)) -lt $READY_TIMEOUT ] ||
+      { say "No quedo lista en $READY_TIMEOUT s"; return 1; }
+    sleep 1
+  done
+
+  say "Responde a los $((SECONDS - started)) s"
+  pid=$(unit MainPID)
+  sleep $SETTLE
+  if [ "$pid" = 0 ] || [ "$(unit MainPID)" != "$pid" ] ||
+    [ "$(unit NRestarts)" != "$restarts" ] || ! ready; then
+    say 'Respondio, pero no se mantuvo en pie'
+    return 1
+  fi
+  return 0
+}
+
+start() { # SHA
+  say "Activando $1"
+  ln -sfn "releases/$1" "$BASE/.current.new" && mv -fT "$BASE/.current.new" "$BASE/current" ||
+    { say 'No se pudo cambiar el enlace current'; return 1; }
+  sudo -n /usr/bin/systemctl restart "$SERVICE" ||
+    { say 'systemd no pudo reiniciar el servicio'; return 1; }
+  wait_ready
+}
+
+# Se conservan la activa y las ultimas que funcionaron. Solo tras un despliegue bueno.
+prune() {
+  local keep release
+  keep=$(active; find "$SHARED/verified" -type f -printf '%T@ %f\n' | sort -rn | head -n $KEEP | cut -d' ' -f2)
+  for release in "$RELEASES"/*; do
+    release=$(basename "$release")
+    is_sha "$release" || continue
+    grep -qx "$release" <<<"$keep" && continue
+    chmod -R u+w "$RELEASES/$release" && rm -rf "${RELEASES:?}/$release" "$SHARED/verified/$release" &&
+      say "Release antigua borrada: $release"
+  done
+}
+
+activate() {
+  local sha=$1 before previous=
+  lock
+  [ -f "$RELEASES/$sha/RELEASE" ] || die "la release $sha no esta instalada"
+
+  before=$(active)
+  # Solo se vuelve a una release que llego a funcionar.
+  [ -n "$before" ] && [ "$before" != "$sha" ] && [ -f "$SHARED/verified/$before" ] && previous=$before
+  [ -z "$before" ] || ready ||
+    say "AVISO: $before ya no estaba lista antes de empezar"
+
+  if start "$sha"; then
+    touch "$SHARED/verified/$sha"
+    record "$sha" activa
+    prune
+    say "RESULTADO: $sha activa"
+    return 0
+  fi
+
+  record "$sha" fallida
+  say "Motivo, en el servidor: journalctl -u $SERVICE --since '-5 min'"
+  if [ -z "$previous" ]; then
+    say 'RESULTADO: fallida, sin una release anterior a la que volver'
+    return 12
+  fi
+
+  say "Volviendo a $previous"
+  if start "$previous"; then
+    touch "$SHARED/verified/$previous"
+    record "$previous" restaurada
+    say "RESULTADO: $sha fallida; $previous activa de nuevo"
+    return 10
+  fi
+
+  record "$previous" 'restaurada pero no lista'
+  say "RESULTADO: $sha fallida, y $previous tampoco esta lista: puede no ser la release (PostgreSQL, variables)"
+  return 11
+}
+
+status() {
+  local current
+  current=$(active)
+  say "Activa:   ${current:-ninguna}"
+  say "Servicio: $(unit ActiveState) ($(unit SubState)), desde $(unit ActiveEnterTimestamp)"
+  if ready; then say 'Lista:    si'; else say 'Lista:    no'; fi
+  say 'Instaladas:'
+  find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '    %f\n' 2>/dev/null
+  say 'Ultimos resultados:'
+  tail -n 10 "$SHARED/deployments.log" 2>/dev/null | sed 's/^/    /'
+  return 0
+}
+
+# --- Entrada -----------------------------------------------------------------
+
+if [ "$(id -u)" = 0 ]; then
+  # Los ficheros tienen que seguir siendo del usuario de despliegue.
+  exec runuser -u "$DEPLOY_USER" -- "$0" "$@"
+fi
+
+if [ -n "${SSH_ORIGINAL_COMMAND+x}" ]; then
+  read -r -a request <<<"$SSH_ORIGINAL_COMMAND"
+  set -- "${request[@]}"
+fi
+
+case "$#:${1:-}" in
+  3:upload) is_sha "$2" && [[ $3 =~ ^[0-9a-f]{64}$ ]] && { upload "$2" "$3"; exit; } ;;
+  2:activate) is_sha "$2" && { activate "$2"; exit; } ;;
+  1:status) status; exit ;;
+esac
+die 'uso: upload SHA SHA256 | activate SHA | status'

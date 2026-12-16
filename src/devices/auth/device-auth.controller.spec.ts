@@ -326,16 +326,15 @@ describe('DeviceAuthController (HTTP)', () => {
       credentials.find((c) => c.deviceId === revoked.device.id)!.revokedAt =
         new Date();
 
-      const bodies = await Promise.all(
-        [
-          { deviceId: randomUUID(), deviceSecret: newSecret() },
-          { deviceId: inactive.device.id, deviceSecret: inactive.deviceSecret },
-          { deviceId: active.device.id, deviceSecret: newSecret() },
-          { deviceId: revoked.device.id, deviceSecret: revoked.deviceSecret },
-        ].map(async (body) => (await login(body).expect(401)).body as object),
-      );
-
-      for (const body of bodies) expect(body).toEqual(REJECTED_BODY);
+      // De una en una: supertest abre y cierra el servidor en cada peticion, y en
+      // Linux la primera que termina corta a las demas (ECONNRESET).
+      for (const credential of [
+        { deviceId: randomUUID(), deviceSecret: newSecret() },
+        { deviceId: inactive.device.id, deviceSecret: inactive.deviceSecret },
+        { deviceId: active.device.id, deviceSecret: newSecret() },
+        { deviceId: revoked.device.id, deviceSecret: revoked.deviceSecret },
+      ])
+        await login(credential).expect(401, REJECTED_BODY);
     });
 
     it('el cuerpo no contiene el secreto ni datos del dispositivo', async () => {

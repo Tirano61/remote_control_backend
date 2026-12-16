@@ -63,6 +63,36 @@ export const resolveDatabaseSsl = (url: string): DatabaseSslOptions => {
   }
 };
 
+export const DATABASE_SYNCHRONIZE_ENV = 'DATABASE_SYNCHRONIZE';
+
+/**
+ * Si TypeORM puede modificar el esquema al arrancar.
+ *
+ * `synchronize` no solo crea: tambien BORRA las columnas que las entidades ya no
+ * declaran. Con despliegues automaticos eso significaria que cada release, y
+ * cada rollback a la anterior, altera la base de datos sin que nadie lo decida.
+ * Por eso con `NODE_ENV=production` es siempre `false`, y pedir lo contrario
+ * impide arrancar en lugar de ignorarse.
+ *
+ * Fuera de produccion sigue activo por defecto, que es como trabaja el
+ * proyecto. `DATABASE_SYNCHRONIZE=false` lo apaga: hace falta en cualquier
+ * backend de desarrollo que apunte a una base con datos que importan.
+ */
+export const resolveSynchronize = (env: DatabaseEnv = process.env): boolean => {
+  const raw = env[DATABASE_SYNCHRONIZE_ENV]?.trim();
+  const production = env.NODE_ENV?.trim() === 'production';
+
+  if (raw && raw !== 'true' && raw !== 'false')
+    throw new Error(`${DATABASE_SYNCHRONIZE_ENV} debe ser true o false`);
+
+  if (production && raw === 'true')
+    throw new Error(
+      `${DATABASE_SYNCHRONIZE_ENV}=true no se admite con NODE_ENV=production: el esquema se cambia con una migracion explicita`,
+    );
+
+  return raw ? raw === 'true' : !production;
+};
+
 /**
  * Opciones del `TypeOrmModule` para esta aplicacion.
  *
@@ -88,6 +118,8 @@ export const buildTypeOrmOptions = (
       'DATABASE_URL no está definido en la configuración: es la única fuente de conexión a PostgreSQL',
     );
 
+  const synchronize = resolveSynchronize(env);
+
   return {
     type: 'postgres',
     url,
@@ -97,11 +129,13 @@ export const buildTypeOrmOptions = (
     // no hay que mantener una lista aparte aqui.
     autoLoadEntities: true,
 
-    // TEMPORAL, solo mientras el esquema esta en desarrollo: TypeORM crea y
-    // ajusta tablas e indices al arrancar. Antes de tener datos reales hay que
-    // pasar a migraciones; `synchronize` compara nombre, columnas y unicidad de
-    // los indices pero NO su condicion, asi que un cambio en un indice parcial
-    // ya creado no se aplicaria solo.
-    synchronize: true,
+    // Solo fuera de produccion (ver `resolveSynchronize`). `synchronize` compara
+    // nombre, columnas y unicidad de los indices pero NO su condicion, asi que
+    // un cambio en un indice parcial ya creado no se aplicaria solo.
+    synchronize,
+
+    // Sin esto TypeORM lanza `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"` en
+    // cada arranque. Arrancar en produccion no ejecuta ningun DDL.
+    installExtensions: synchronize,
   };
 };

@@ -30,8 +30,10 @@ import { DeviceJwtStrategy } from './strategies/device-jwt.strategy';
       useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('DEVICE_JWT_SECRET'),
         signOptions: {
+          // Vacia es como ausente. Con `??`, una cadena vacia llegaba a la firma
+          // y cada login de una tablet respondia 500.
           expiresIn:
-            configService.get<string>('DEVICE_JWT_EXPIRES_IN') ?? '24h',
+            configService.get<string>('DEVICE_JWT_EXPIRES_IN')?.trim() || '24h',
         },
       }),
     }),
