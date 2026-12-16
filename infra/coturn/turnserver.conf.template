@@ -1,0 +1,61 @@
+# Plantilla de coturn 4.19.2. NO se edita con valores reales: los pone
+# `bin/render-config.sh` desde `coturn.env`, que los valida antes.
+# Por que cada opcion: docs/COTURN_DEPLOYMENT.md y docs/COTURN_SECURITY.md.
+
+# --- Direcciones -------------------------------------------------------------
+listening-ip=@TURN_LISTENING_IP@
+relay-ip=@TURN_RELAY_IP@
+listening-port=@TURN_LISTENING_PORT@
+# Solo detras de NAT: la direccion publica que se anuncia en los candidatos.
+@EXTERNAL_IP@
+
+# Un puerto UDP por asignacion. Abrir 3478 no basta: este rango tambien tiene que
+# estar abierto en el firewall.
+min-port=@TURN_RELAY_MIN_PORT@
+max-port=@TURN_RELAY_MAX_PORT@
+
+# --- Autenticacion -----------------------------------------------------------
+# Credenciales temporales firmadas por el backend ("TURN REST API"). No hay
+# usuarios permanentes ni acceso anonimo.
+use-auth-secret
+@AUTH_SECRETS@
+realm=@TURN_REALM@
+fingerprint
+# Como mucho 10 respuestas 401 por segundo y origen en UDP: el origen se puede
+# falsificar y la respuesta es mayor que la peticion.
+unauthorized-ratelimit
+unauthorized-ratelimit-rps=10
+
+# --- TLS ---------------------------------------------------------------------
+@TLS@
+# Sin TLS 1.0 / 1.1 (es el valor por defecto de esta version) y sin DTLS.
+
+# --- Limites -----------------------------------------------------------------
+# Por participante y sesion: la parte del username posterior al vencimiento.
+user-quota=@TURN_USER_QUOTA@
+total-quota=@TURN_TOTAL_QUOTA@
+# BYTES por segundo, por asignacion y por sentido.
+max-bps=@TURN_MAX_BPS@
+# Lo que piden los clientes WebRTC. Una asignacion abandonada (la red se fue sin
+# avisar) ocupa cuota y puerto como mucho este tiempo.
+max-allocate-lifetime=600
+# `bps-capacity` no se usa a proposito: RESERVA max-bps por asignacion, y al
+# agotarse deja asignaciones casi sin ancho de banda antes de rechazar ninguna.
+
+# --- Superficie --------------------------------------------------------------
+# Solo se retransmite UDP: WebRTC no usa los relays TCP de RFC 6062.
+no-tcp-relay
+no-multicast-peers
+
+# --- Observabilidad ----------------------------------------------------------
+# Metricas SOLO en loopback: no llevan autenticacion. Sin `verbose` (registra cada
+# peticion) y sin `prometheus-username-labels` (una serie nueva por sesion).
+prometheus
+prometheus-address=127.0.0.1
+prometheus-port=@TURN_METRICS_PORT@
+log-file=stdout
+log-min-level=info
+pidfile=/tmp/turnserver.pid
+
+# --- Destinos permitidos -----------------------------------------------------
+@PEER_POLICY@

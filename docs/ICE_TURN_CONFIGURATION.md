@@ -10,8 +10,13 @@ changes the Socket.IO contract in [REALTIME.md](REALTIME.md).
 
 Where a statement says *measured*, it was checked against **coturn 4.19.2**
 (Alpine package, local, UDP and TCP on port 3478) with credentials issued by this
-backend over HTTP. No public TURN server was deployed, and `turns:` (TLS) was not
-tested.
+backend over HTTP. No public TURN server was deployed. `turns:` (TLS) was tested
+later, in the lab of Prompt 43.
+
+The server itself is in [COTURN_DEPLOYMENT.md](COTURN_DEPLOYMENT.md) (configuration,
+topologies, TLS, requirements), [COTURN_SECURITY.md](COTURN_SECURITY.md)
+(destinations, quotas) and [COTURN_OPERATIONS.md](COTURN_OPERATIONS.md) (monitoring,
+rotation, updates, bandwidth). The files are in `infra/coturn`.
 
 ---
 
@@ -100,7 +105,9 @@ of `new RTCPeerConnection(...)` and connects, also with the relay forced, over
 TURN/UDP and TURN/TCP.
 
 `iceTransportPolicy` is always `all`: direct paths first, the relay when there is
-no other.
+no other. It must stay so: with `relay`, the destination policy of the TURN server
+makes both clients tear the connection down
+([why](COTURN_SECURITY.md#do-not-force-icetransportpolicy-relay)).
 
 ---
 
@@ -366,62 +373,33 @@ Common to both:
 
 ---
 
-## coturn example
+## The coturn side
 
-Illustrative; the domain, addresses and limits have to be chosen for the real
-deployment. `static-auth-secret` is the value of `TURN_AUTH_SECRET`.
+The configuration that used to be illustrated here is now a tested template:
+[COTURN_DEPLOYMENT.md](COTURN_DEPLOYMENT.md). What has to match between the two:
 
-```text
-# /etc/turnserver.conf
-listening-port=3478
-tls-listening-port=443
-cert=/etc/coturn/fullchain.pem
-pkey=/etc/coturn/privkey.pem
-realm=turn.example.net
-fingerprint
-
-use-auth-secret
-static-auth-secret=<TURN_AUTH_SECRET>
-
-# Relay port range, also open in the firewall (UDP).
-min-port=49152
-max-port=65535
-# Only behind NAT: external-ip=<public>/<private>
-
-# The relay must not be a door into its own network.
-no-multicast-peers
-denied-peer-ip=0.0.0.0-0.255.255.255
-denied-peer-ip=10.0.0.0-10.255.255.255
-denied-peer-ip=100.64.0.0-100.127.255.255
-denied-peer-ip=127.0.0.0-127.255.255.255
-denied-peer-ip=169.254.0.0-169.254.255.255
-denied-peer-ip=172.16.0.0-172.31.255.255
-denied-peer-ip=192.168.0.0-192.168.255.255
-
-# Abuse limits. See the note about user-quota.
-user-quota=40
-total-quota=400
-max-bps=1500000
-```
+| coturn (`infra/coturn/coturn.env`) | Backend |
+|---|---|
+| `TURN_AUTH_SECRET` | `TURN_AUTH_SECRET`, the same value |
+| `TURN_REALM`, the DNS name | the host of every URL |
+| `TURN_LISTENING_PORT` | the port of `stun:` and `turn:` |
+| `TURN_TLS_LISTENING_PORT` | the port of `turns:` |
 
 ```text
 # Backend
 ICE_STUN_URLS=stun:turn.example.net:3478
 TURN_ENABLED=true
-ICE_TURN_URLS=turn:turn.example.net:3478?transport=udp,turn:turn.example.net:3478?transport=tcp,turns:turn.example.net:443?transport=tcp
+ICE_TURN_URLS=turn:turn.example.net:3478?transport=udp,turn:turn.example.net:3478?transport=tcp,turns:turn.example.net:5349?transport=tcp
 TURN_AUTH_SECRET=<the same secret>
 ```
 
-* **`user-quota` must not be tight.** A peer connection can reserve one allocation
-  per TURN URL and network interface, and one abandoned by a network loss stays
-  reserved until its lifetime ends (600 s is what WebRTC clients usually ask for).
-  A quota for a single connection would refuse the recovery with `486`.
-* `max-bps` is in **bytes** per second and per TURN session. The WEB audit measured
-  peaks near 6 Mbit/s (0.75 MB/s) while scrolling.
-* Add the IPv6 ranges if the host has IPv6, and any other internal network it can
-  reach. *Measured*: a `denied-peer-ip` range answers `403`.
+* Checks after deploying:
+  [COTURN_DEPLOYMENT.md](COTURN_DEPLOYMENT.md#checks-after-deploying).
+* Rotating the secret: [COTURN_OPERATIONS.md](COTURN_OPERATIONS.md#rotating-it).
+* Quotas, and why `user-quota` must not be tight:
+  [COTURN_SECURITY.md](COTURN_SECURITY.md#quotas).
 
-### Check a deployment
+### Check a credential by hand
 
 Ask for a configuration with a live session and use its `username` and
 `credential`:
@@ -434,20 +412,8 @@ turnutils_uclient -y -t -u '<username>' -w '<credential>' turn.example.net   # T
 `Total lost packets 0` means that coturn accepts this backend's credentials. A
 `401` is usually a different secret on each side, or unsynchronized clocks; the
 coturn log tells them apart ("credentials ... are wrong" / "have expired"). The
-tool relays to its own address, so it may need the denied ranges lifted on a
-private network.
-
-### Rotating the secret
-
-coturn accepts several secrets at once (*measured* by passing `--static-auth-secret`
-twice):
-
-1. add the new secret to coturn next to the old one, restart it;
-2. change `TURN_AUTH_SECRET` and restart the backend;
-3. after one TTL, remove the old secret from coturn.
-
-Restarting coturn drops its allocations: relayed sessions have to negotiate again.
-If a secret leaked, skip the grace period and remove it at once.
+tool relays to its own address. That is allowed on a public IP or behind NAT with
+`external-ip`, and refused by the destination policy on any other private network.
 
 ---
 
@@ -458,8 +424,9 @@ If a secret leaked, skip the grace period and remove it at once.
 * An issued credential cannot be revoked one by one.
 * The validity of a credential does not guarantee the life of a relayed
   connection, in either direction.
-* `turns:` was validated as a URL and accepted by Chrome, not exercised against a
-  server.
+* `turns:` was exercised with Chrome in a lab (Prompt 43), not on the tablet, which
+  trusts [fewer certificate
+  authorities](COTURN_DEPLOYMENT.md#the-certificate-authority-matters-not-lets-encrypt).
 * The rate limit and the last in-process check assume a single backend instance.
   The PostgreSQL locks do not.
 * The backend does not know whether coturn is up: it issues configurations without
@@ -475,4 +442,6 @@ src/remote-sessions/ice/ice-config.controllers.spec.ts HTTP, both authentication
 test/ice-config.db-spec.ts                             real PostgreSQL, races (npm run test:db)
 ```
 
-The checks against coturn and Chrome were manual and are not part of the suites.
+The checks of Prompt 42 against coturn and Chrome were manual. Since Prompt 43 they
+are `npm run test:coturn` (`test/coturn/`), apart from the other suites because it
+needs Docker.

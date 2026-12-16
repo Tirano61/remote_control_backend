@@ -1,0 +1,86 @@
+# Laboratorio AISLADO. Nunca en un servidor accesible desde Internet.
+#
+# Hereda el servicio de produccion (misma imagen, usuario, limites y
+# restricciones) y cambia solo la red y de donde salen las variables:
+#
+#   203.0.113.0/24   "Internet": rango de documentacion, sin salida al exterior
+#     .10 coturn       .20 peer-public     eco UDP, un destino legitimo
+#   10.77.0.0/24     red privada detras del servidor TURN
+#     .10 coturn       .20 peer-internal   eco UDP, un destino PROHIBIDO
+#
+# Los puertos se publican solo en LAB_BIND_ADDRESS (127.0.0.1 por defecto). Lo
+# maneja `npm run test:coturn`; a mano, ver README.md.
+name: rc-coturn-lab
+
+services:
+  coturn:
+    extends:
+      file: ../compose.yaml
+      service: coturn
+    container_name: rc-coturn-lab
+    network_mode: !reset null
+    entrypoint: !override ['sh', '/infra/lab/entrypoint.sh']
+    environment:
+      # Generado para cada ejecucion por quien levanta el laboratorio.
+      TURN_AUTH_SECRET: ${LAB_TURN_AUTH_SECRET:?falta LAB_TURN_AUTH_SECRET}
+      TURN_AUTH_SECRET_PREVIOUS: ${LAB_TURN_AUTH_SECRET_PREVIOUS:-}
+      TURN_REALM: turn.lab.test
+      TURN_LISTENING_IP: 203.0.113.10
+      TURN_RELAY_IP: ${LAB_TURN_RELAY_IP:-}
+      TURN_EXTERNAL_IP: ${LAB_TURN_EXTERNAL_IP:-}
+      TURN_TLS_ENABLED: 'true'
+      TURN_TLS_DIR: /etc/coturn/tls
+      TURN_USER_QUOTA: ${LAB_TURN_USER_QUOTA:-40}
+      TURN_TOTAL_QUOTA: ${LAB_TURN_TOTAL_QUOTA:-400}
+      TURN_MAX_BPS: ${LAB_TURN_MAX_BPS:-1500000}
+      # Lo unico que el laboratorio relaja: el papel de Internet lo hace un rango
+      # que la politica de produccion, con razon, deniega. `none`: sin excepcion.
+      LAB_ALLOWED_PEERS: ${LAB_ALLOWED_PEERS:-203.0.113.0-203.0.113.255}
+      # Lineas de coturn anadidas al final, separadas por comas (pruebas).
+      LAB_EXTRA_DIRECTIVES: ${LAB_EXTRA_DIRECTIVES:-}
+    volumes: !override
+      - ..:/infra:ro
+    tmpfs: !override
+      - /var/lib/coturn:mode=0700,uid=${COTURN_UID},gid=${COTURN_GID},size=1m
+      - /tmp:mode=0700,uid=${COTURN_UID},gid=${COTURN_GID},size=1m
+      - /etc/coturn:mode=0700,uid=${COTURN_UID},gid=${COTURN_GID},size=1m
+    restart: 'no'
+    healthcheck:
+      interval: 2s
+      start_period: 2s
+    ports:
+      - '${LAB_BIND_ADDRESS:-127.0.0.1}:3478:3478/udp'
+      - '${LAB_BIND_ADDRESS:-127.0.0.1}:3478:3478/tcp'
+      - '${LAB_BIND_ADDRESS:-127.0.0.1}:5349:5349/tcp'
+    networks:
+      internet: { ipv4_address: 203.0.113.10 }
+      internal: { ipv4_address: 10.77.0.10 }
+
+  peer-public: &peer
+    image: coturn/coturn:4.19.2-r0@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    # Eco UDP que trae la propia imagen: no hace falta ninguna otra.
+    entrypoint: ['turnutils_peer', '-L', '203.0.113.20', '-p', '3480']
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks:
+      internet: { ipv4_address: 203.0.113.20 }
+
+  peer-internal:
+    <<: *peer
+    entrypoint: ['turnutils_peer', '-L', '10.77.0.20', '-p', '3480']
+    networks:
+      internal: { ipv4_address: 10.77.0.20 }
+
+networks:
+  internet:
+    ipam:
+      config: [{ subnet: 203.0.113.0/24 }]
+    driver_opts:
+      # Los contenedores no salen a la red real.
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+  internal:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.77.0.0/24 }]

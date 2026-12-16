@@ -1,0 +1,52 @@
+# Segunda barrera de destinos, en el kernel: lo que el PROCESO de coturn puede
+# enviar, diga lo que diga su configuracion. `peer-policy.conf` la aplica coturn, y
+# en su historial hay varios avisos de seguridad por formas de saltarsela.
+#
+# No se usa tal cual: `bin/render-config.sh` escribe `generated/coturn-egress.nft`
+# con las definiciones de este despliegue delante. Despues:
+#
+#   nft -c -f generated/coturn-egress.nft     comprueba, no cambia nada
+#   nft -f generated/coturn-egress.nft        aplica (solo esta tabla)
+#   nft delete table inet remote_control_coturn
+#
+# Solo mira la SALIDA del usuario dedicado de coturn. NO abre puertos ni sustituye
+# al firewall de entrada. Para que sobreviva a un reinicio hay que cargarla desde
+# el servicio nftables del sistema (docs/COTURN_DEPLOYMENT.md).
+
+# Crear y borrar antes hace que aplicarla dos veces no duplique reglas.
+table inet remote_control_coturn
+delete table inet remote_control_coturn
+
+table inet remote_control_coturn {
+  # Los mismos rangos que peer-policy.conf.
+  set internal4 {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16,
+      169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+      192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+      203.0.113.0/24, 224.0.0.0/3
+    }
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid != $coturn_uid accept
+
+    # Respuestas a los clientes, esten donde esten.
+    udp sport $listening_ports accept
+    tcp sport $listening_ports accept
+
+    # Hacia el propio servidor (por loopback, tambien con su direccion publica):
+    # otro relay, la comprobacion de salud y las metricas. Nada mas: ni DNS, ni
+    # ningun otro servicio UDP que escuche en la maquina.
+    oifname "lo" udp dport $relay_ports accept
+    oifname "lo" udp dport $listening_ports accept
+    oifname "lo" tcp sport $metrics_port accept
+    oifname "lo" counter drop
+
+    ip daddr @internal4 counter drop
+    ip6 daddr != 2000::/3 counter drop
+  }
+}
