@@ -1,0 +1,7 @@
+# Configuracion generada (lleva el secreto), variables reales y certificados.
+/generated/
+/tls/
+*.env
+*.pem
+*.key
+!*.env.example

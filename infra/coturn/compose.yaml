@@ -1,0 +1,80 @@
+# Plantilla de produccion. Un servidor Linux dedicado, con Docker Engine y el
+# plugin de Compose. No se ha desplegado en ningun servidor publico.
+#
+#   bin/render-config.sh --env coturn.env
+#   docker compose --env-file coturn.env up -d
+#
+# Guia: docs/COTURN_DEPLOYMENT.md. El laboratorio es lab/compose.yaml, que hereda
+# este servicio.
+name: remote-control-coturn
+
+services:
+  coturn:
+    # Imagen oficial, fijada por version Y digest: la etiqueta sola se puede volver
+    # a publicar. Actualizar las dos a la vez (docs/COTURN_OPERATIONS.md).
+    image: coturn/coturn:4.19.2-r0@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+
+    # Red del host: un puerto por asignacion. Publicar un rango grande crea una
+    # regla y un proceso por puerto, y anade un NAT mas a las direcciones
+    # anunciadas. La contrapartida es que coturn ve todas las redes del host: de
+    # eso se ocupan peer-policy.conf y firewall/coturn-egress.nft.
+    network_mode: host
+
+    # Sin el entrypoint de la imagen, que evalua sus argumentos con `eval` y puede
+    # preguntar la IP publica a un servicio externo. Y sin ningun shell en medio: con
+    # `no-new-privileges`, coturn perderia el permiso para abrir el 443 y seguiria
+    # en marcha sin el.
+    entrypoint: ['turnserver', '-c', '/etc/coturn/conf/turnserver.conf']
+    command: []
+
+    user: '${COTURN_UID:?falta COTURN_UID}:${COTURN_GID:?falta COTURN_GID}'
+    read_only: true
+    cap_drop: [ALL]
+    # Para TLS en 443. Hace falta aunque no se use ese puerto: el binario de la imagen
+    # lleva esta capability y, sin ella, el kernel se niega a ejecutarlo.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ['no-new-privileges:true']
+
+    volumes:
+      # Directorios y no ficheros: asi un fichero sustituido se ve al reiniciar.
+      - ./generated:/etc/coturn/conf:ro
+      - ${TURN_TLS_DIR:-/etc/remote-control-coturn/tls}:/etc/coturn/tls:ro
+    tmpfs:
+      # No hay nada que persistir: ni usuarios ni asignaciones.
+      - /var/lib/coturn:mode=0700,uid=${COTURN_UID},gid=${COTURN_GID},size=1m
+      - /tmp:mode=0700,uid=${COTURN_UID},gid=${COTURN_GID},size=1m
+
+    restart: unless-stopped
+    # SIGTERM corta en el acto. Para esperar a las asistencias en curso:
+    # docs/COTURN_OPERATIONS.md (drenado).
+    stop_grace_period: 10s
+
+    # Pide una respuesta STUN por UDP, sin credenciales. Demuestra que el servicio
+    # atiende, no que el puerto sea accesible desde fuera.
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'turnutils_stunclient',
+          '-p',
+          '${TURN_LISTENING_PORT:-3478}',
+          '${TURN_LISTENING_IP:?falta TURN_LISTENING_IP}',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    cpus: ${COTURN_CPUS:-1}
+    mem_limit: ${COTURN_MEMORY:-512m}
+    pids_limit: 256
+    ulimits:
+      # Cada asignacion usa dos sockets.
+      nofile: 16384
+
+    # Los registros llevan direcciones IP y el id de la sesion: se conservan pocos.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '5'
