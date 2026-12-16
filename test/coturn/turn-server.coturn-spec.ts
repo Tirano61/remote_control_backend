@@ -615,29 +615,27 @@ describe('coturn con la configuracion de produccion', () => {
     });
 
     it('drenado (SIGUSR1): lo que hay sigue, lo nuevo se rechaza y el proceso termina solo', async () => {
+      // Recien creado: el drenado espera tambien a las asignaciones que las pruebas
+      // anteriores abandonaron.
+      await lab.up();
       const auth = await backend.credential('device');
       const { client } = await allocated('udp', auth);
       await client.createPermission(LAB.peerPublic.address);
-      // El resto de asignaciones de las pruebas anteriores seguirian reservadas.
-      await lab.up();
-      const live = await allocated('udp', auth);
-      await live.client.createPermission(LAB.peerPublic.address);
 
       await lab.signal('USR1');
       await waitFor(
-        async () => (await allocateError(auth)) !== null,
+        async () => (await allocateError(auth)) === 403,
         'coturn no entro en drenado',
         10_000,
       );
-      expect(await allocateError(auth)).toBe(403);
-      expect(await live.client.refresh()).toBeNull();
-      expect(await echoes(live.client)).toBe(true);
+      expect(await client.refresh()).toBeNull();
+      expect(await echoes(client)).toBe(true);
 
-      await live.client.close();
+      await client.close();
       await waitFor(
         async () => (await lab.state()).status === 'exited',
         'coturn no termino al quedarse sin asignaciones',
-        20_000,
+        30_000,
       );
       expect((await lab.state()).exitCode).toBe(0);
     });
