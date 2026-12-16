@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="utf-8">
+<title>Peers WebRTC del laboratorio de coturn</title>
+<canvas id="source" width="1200" height="1920"></canvas>
+<video id="sink" muted autoplay playsinline></video>
+<script>
+'use strict';
+// Dos `RTCPeerConnection` REALES en una pagina, negociadas en el orden de los
+// clientes: la consola ofrece un canal `control` y un video `recvonly`; la tablet
+// contesta con su pantalla, aqui un canvas. No imprime ni guarda nada de la
+// configuracion que recibe: lleva credenciales.
+
+const canvas = document.getElementById('source');
+const sink = document.getElementById('sink');
+const context = canvas.getContext('2d');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let motion = 'scroll';
+let offset = 0;
+
+// Parecido a una lista de ajustes: texto y lineas que se desplazan, o quietas.
+setInterval(() => {
+  if (motion === 'still' && offset > 0) return;
+  offset += 24;
+  context.fillStyle = '#fafafa';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  for (let row = 0; row < 26; row++) {
+    const n = row + Math.floor(offset / 80);
+    const y = row * 80 - (offset % 80);
+    context.fillStyle = `hsl(${(n * 47) % 360} 60% 45%)`;
+    context.beginPath();
+    context.arc(60, y + 40, 24, 0, 7);
+    context.fill();
+    context.fillStyle = '#202124';
+    context.font = '30px sans-serif';
+    context.fillText(`Ajuste ${n} · ${Math.sin(n).toString(36).slice(2, 20)}`, 110, y + 38);
+    context.fillStyle = '#5f6368';
+    context.font = '22px sans-serif';
+    context.fillText(Math.cos(n).toString(36).slice(2, 40).repeat(2), 110, y + 66);
+  }
+}, 33);
+
+const connections = new Map();
+
+const withoutCandidates = (sdp) =>
+  sdp.split('\r\n').filter((line) => !/^a=(candidate|end-of-candidates)/.test(line)).join('\r\n');
+
+const gathered = (pc) =>
+  pc.iceGatheringState === 'complete'
+    ? Promise.resolve()
+    : new Promise((resolve) =>
+        pc.addEventListener('icegatheringstatechange', () =>
+          pc.iceGatheringState === 'complete' && resolve()));
+
+// technician, device   la respuesta del backend a cada extremo, tal cual
+// waitGathering        no se ven hasta reunirlo todo: contestando al momento, la
+//                      ruta directa gana antes de que haya ningun relay
+// dropDirect           cada extremo solo conoce los candidatos relay del otro, como
+//                      dos redes sin camino directo
+// extraCandidate       IP privada que el otro extremo tambien anuncia, la primera
+// aloneMs              cuanto tardan en llegar los demas candidatos tras ella
+async function connect(id, { technician, device, waitGathering, dropDirect, extraCandidate, aloneMs = 0, timeoutMs = 20000 }) {
+  const startedAt = performance.now();
+  const console_ = new RTCPeerConnection(technician);
+  const tablet = new RTCPeerConnection(device);
+  const entry = { console_, tablet, startedAt, states: [], candidates: { technician: [], device: [] } };
+  connections.set(id, entry);
+
+  // Los reunidos, de los eventos: con una ruta directa elegida, Chrome descarta los
+  // relays que no usa y ya no salen en getStats(). El evento no dice el protocolo
+  // de un relay por UDP; la URL del servidor si.
+  const note = (list) => ({ candidate }) => {
+    if (!candidate?.candidate) return;
+    const relayProtocol = candidate.type !== 'relay' ? null
+      : candidate.relayProtocol ?? /transport=(udp|tcp)/.exec(candidate.url ?? '')?.[1] ?? null;
+    list.push({ type: candidate.type, relayProtocol });
+  };
+  console_.addEventListener('icecandidate', note(entry.candidates.technician));
+  tablet.addEventListener('icecandidate', note(entry.candidates.device));
+  // Los candidatos se guardan hasta que el otro extremo puede recibirlos.
+  const pipe = (from, to) => {
+    const held = [];
+    let isOpen = false;
+    const deliver = (candidate) => to.addIceCandidate(candidate).catch(() => {});
+    from.addEventListener('icecandidate', ({ candidate }) => {
+      if (!candidate?.candidate || (dropDirect && candidate.type !== 'relay')) return;
+      if (isOpen) deliver(candidate); else held.push(candidate);
+    });
+    return () => { isOpen = true; held.forEach(deliver); };
+  };
+  const toTablet = pipe(console_, tablet);
+  const toConsole = pipe(tablet, console_);
+
+  for (const [name, pc] of [['technician', console_], ['device', tablet]])
+    pc.addEventListener('iceconnectionstatechange', () =>
+      entry.states.push([name, pc.iceConnectionState, Math.round(performance.now() - startedAt)]));
+
+  entry.control = console_.createDataChannel('control', { ordered: true });
+  tablet.addEventListener('datachannel', ({ channel }) => {
+    channel.onmessage = ({ data }) => channel.send(`ack:${data}`);
+  });
+  console_.addTransceiver('video', { direction: 'recvonly' });
+  console_.addEventListener('track', ({ track }) => { sink.srcObject = new MediaStream([track]); });
+
+  await console_.setLocalDescription(await console_.createOffer());
+  // La del principio, sin candidatos: esos van aparte, como en los clientes.
+  await tablet.setRemoteDescription({ type: 'offer', sdp: withoutCandidates(console_.localDescription.sdp) });
+  const [transceiver] = tablet.getTransceivers();
+  transceiver.direction = 'sendonly';
+  await transceiver.sender.replaceTrack(canvas.captureStream(30).getVideoTracks()[0]);
+  await tablet.setLocalDescription(await tablet.createAnswer());
+  if (waitGathering) await Promise.all([gathered(console_), gathered(tablet)]);
+  await console_.setRemoteDescription({ type: 'answer', sdp: withoutCandidates(tablet.localDescription.sdp) });
+  if (extraCandidate)
+    for (const pc of [console_, tablet])
+      await pc.addIceCandidate({
+        candidate: `candidate:1 1 udp 2122260223 ${extraCandidate} 50000 typ host`, sdpMid: '0' });
+  await sleep(aloneMs);
+  toTablet();
+  toConsole();
+
+  while (performance.now() - startedAt < timeoutMs) {
+    if (entry.control.readyState === 'open' && console_.connectionState === 'connected') break;
+    await sleep(20);
+  }
+  return {
+    connected: console_.connectionState === 'connected' && entry.control.readyState === 'open',
+    iceState: console_.iceConnectionState,
+    elapsedMs: Math.round(performance.now() - startedAt),
+  };
+}
+
+async function selectedPair(pc) {
+  const stats = await pc.getStats();
+  const transport = [...stats.values()].find((s) => s.type === 'transport');
+  // La seleccionada: ni las reunidas, ni una que solo funciono.
+  const pair = transport && stats.get(transport.selectedCandidatePairId);
+  if (!pair) return null;
+  const local = stats.get(pair.localCandidateId);
+  const remote = stats.get(pair.remoteCandidateId);
+  return {
+    local: local.candidateType,
+    relayProtocol: local.relayProtocol ?? null,
+    remote: remote.candidateType,
+    rttMs: pair.currentRoundTripTime === undefined ? null : pair.currentRoundTripTime * 1000,
+    bytesSent: pair.bytesSent,
+    bytesReceived: pair.bytesReceived,
+  };
+}
+
+async function report(id) {
+  const { console_, tablet, candidates, states, control } = connections.get(id);
+  const inbound = [...(await console_.getStats()).values()].find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
+  return {
+    candidates,
+    states,
+    iceState: console_.iceConnectionState,
+    channel: control.readyState,
+    technician: await selectedPair(console_),
+    device: await selectedPair(tablet),
+    video: inbound && {
+      framesDecoded: inbound.framesDecoded ?? 0,
+      width: inbound.frameWidth ?? 0,
+      bytes: inbound.bytesReceived,
+      packetsLost: inbound.packetsLost,
+    },
+  };
+}
+
+// Ida y vuelta por el canal de control, o null.
+function command(id, text, timeoutMs = 3000) {
+  const { control } = connections.get(id);
+  return new Promise((resolve) => {
+    const sentAt = performance.now();
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    control.onmessage = ({ data }) => {
+      if (data !== `ack:${text}`) return;
+      clearTimeout(timer);
+      resolve(Math.round(performance.now() - sentAt));
+    };
+    try { control.send(text); } catch { clearTimeout(timer); resolve(null); }
+  });
+}
+
+function setMotion(value) { motion = value; }
+
+const isReady = () => true;
+
+// Limite del codificador, como el que pone un enlace peor.
+async function setMaxBitrate(id, maxBitrate) {
+  const [sender] = connections.get(id).tablet.getSenders();
+  const parameters = sender.getParameters();
+  parameters.encodings[0].maxBitrate = maxBitrate;
+  parameters.degradationPreference = 'maintain-resolution';
+  await sender.setParameters(parameters);
+}
+
+function close(id) {
+  const { console_, tablet } = connections.get(id);
+  console_.close();
+  tablet.close();
+  connections.delete(id);
+}
+
+function closeAll() { for (const id of [...connections.keys()]) close(id); }
+</script>
+</html>
