@@ -29,7 +29,10 @@ the root of the HTTP server:
 http://<host>:<port>/auth/login
 ```
 
-The port comes from `PORT` and defaults to `3000`. The server binds to `0.0.0.0`.
+The port comes from `PORT` and defaults to `3000`. The address comes from
+`LISTEN_ADDRESS` and defaults to `0.0.0.0`. In production it is `127.0.0.1` behind
+a reverse proxy that serves HTTPS:
+[GITHUB_ACTIONS_DEPLOYMENT.md](GITHUB_ACTIONS_DEPLOYMENT.md).
 
 ### Content type
 
@@ -122,6 +125,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
 429 — Rate limit reached, always with a code (POST /device/diagnostics and the
       two ice-config endpoints).
 500 — Unexpected server error.
+503 — Only GET /health/ready: this instance cannot serve requests yet.
 ```
 
 Clients must branch on the **HTTP status code**, not on the `message` string.
@@ -176,6 +180,40 @@ cryptographic proof of where the response came from: anything able to forge the
 HTTP response can forge the body too. How much it is worth depends on the
 transport, not on this backend: only a TLS connection with a validated
 certificate rules out a third party producing it.
+
+---
+
+# Health — Operations
+
+For whoever runs the backend: the deployment, systemd, a monitor. Flutter clients
+do not need them. Public: no header. They never return the version, the
+configuration or the reason of a failure.
+
+## GET /health
+
+The process answers HTTP. It checks nothing else, so it answers `200` with
+PostgreSQL down.
+
+```json
+{ "status": "ok" }
+```
+
+## GET /health/ready
+
+This instance can also serve requests: PostgreSQL answers within 3 s and has every
+column this version uses. Extra columns are accepted.
+
+Response `200`:
+
+```json
+{ "status": "ready" }
+```
+
+Response `503`: it cannot. The body is the NestJS default and carries no `code`. The
+reason is only in the server log.
+
+Each request runs one query (simultaneous requests share it). The reverse proxy of
+the deployment does not publish this route.
 
 ---
 
@@ -764,14 +802,14 @@ Backend restart:
 * The persisted timestamps survive. `isOnline` is rebuilt from the sockets that
   reconnect to the new process: every device reads `isOnline: false` until it
   reconnects, which writes a new `lastConnectedAt`.
-* If the process ends **without** closing its sockets (crash, `kill`, or a
-  `SIGINT`/`SIGTERM` — the production entry point does not enable Nest shutdown
-  hooks), no `lastDisconnectedAt` is written for the devices that were
+* When the application is closed in an orderly way (`SIGTERM` or `SIGINT`: a
+  deployment, `systemctl restart`), Socket.IO closes every socket first, their
+  `lastDisconnectedAt` are written, and the database connection is closed only
+  after those writes finish.
+* If the process ends **without** closing its sockets (crash, `SIGKILL`, power
+  loss), no `lastDisconnectedAt` is written for the devices that were
   connected. The backend does not reconcile this at startup and never invents a
   disconnection time: those devices show the last row of the table above.
-* When the application is closed in an orderly way (`app.close()`), Socket.IO
-  closes every socket first, their `lastDisconnectedAt` are written, and the
-  database connection is closed only after those writes finish.
 
 Single-instance deployment is assumed, as for `isOnline`.
 
@@ -780,8 +818,10 @@ The device object embedded in support requests (`GET /support-requests`,
 fields.
 
 PostgreSQL schema: the two columns are `timestamp` (without time zone, like
-every other date of the schema) and nullable. With the current
-`synchronize: true`, the first start of this version runs exactly:
+every other date of the schema) and nullable. Outside production, where
+`synchronize` is on, the first start of that version runs exactly the following.
+In production the backend never changes the schema, so a migration has to do it
+first:
 
 ```sql
 ALTER TABLE "devices" ADD "lastConnectedAt" TIMESTAMP
@@ -855,8 +895,8 @@ publication the tablet sends right after connecting may therefore show only on
 the console's next read.
 
 PostgreSQL schema: five nullable columns on `devices` and one check constraint.
-With the current `synchronize: true`, the first start of this version runs
-exactly:
+Outside production the first start of that version runs exactly the following; in
+production a migration has to do it first:
 
 ```sql
 ALTER TABLE "devices" ADD "diagnosticsAppVersion" text

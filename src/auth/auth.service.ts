@@ -1,14 +1,18 @@
-import { BadRequestException, Injectable, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { CreateUserDto } from './dto/create_user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from './entities/user.entity';
-import  * as bcrypt from 'bcrypt'
+import * as bcrypt from 'bcrypt';
 import { hashPassword } from './password';
 import { LoginUserDto } from './dto/login_user.dto';
 import { JWTPayloadInterface } from './interfaces/jwt-payload.interface';
 import { JwtService } from '@nestjs/jwt';
-
 
 @Injectable()
 export class AuthService {
@@ -17,59 +21,64 @@ export class AuthService {
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
     private readonly jwtService: JwtService,
-  ){}
+  ) {}
 
   async createUser(createUserDto: CreateUserDto) {
     try {
       const { password, roles, ...userData } = createUserDto;
       const user = this.userRepository.create({
         ...userData,
-        password: hashPassword( password ),
+        password: hashPassword(password),
         // Sin roles explicitos se respeta el default de la columna (`user`),
         // que no habilita ningun endpoint de tecnico ni de administracion.
-        ...( roles ? { roles: [ ...new Set(roles) ] } : {} ),
+        ...(roles ? { roles: [...new Set(roles)] } : {}),
       });
 
-      await this.userRepository.save( user );
+      await this.userRepository.save(user);
 
       return {
-        ...this.toPublicUser( user ),
-        token: this.signFor( user )
+        ...this.toPublicUser(user),
+        token: this.signFor(user),
       };
-      
     } catch (error) {
       this.handleDBError(error);
     }
   }
 
-  async loginUser(loginUserDto: LoginUserDto){
-    
+  async loginUser(loginUserDto: LoginUserDto) {
     const { email, password } = loginUserDto;
 
     const user = await this.userRepository.findOne({
       where: { email },
-      select: { id: true, email: true, password: true, fullName: true, roles: true, isActive: true, tokenVersion: true }
+      select: {
+        id: true,
+        email: true,
+        password: true,
+        fullName: true,
+        roles: true,
+        isActive: true,
+        tokenVersion: true,
+      },
     });
 
-    if( !user )
+    if (!user) throw new UnauthorizedException('Credentials are not valid');
+
+    if (!bcrypt.compareSync(password, user.password))
       throw new UnauthorizedException('Credentials are not valid');
 
-    if( !bcrypt.compareSync(password, user.password))
-      throw new UnauthorizedException('Credentials are not valid')
-
-    if( !user.isActive )
+    if (!user.isActive)
       throw new UnauthorizedException('User is inactive, talk with an admin');
 
     return {
-      ...this.toPublicUser( user ),
-      token: this.signFor( user )
+      ...this.toPublicUser(user),
+      token: this.signFor(user),
     };
   }
 
-  checkAuthStatus(user: User){
+  checkAuthStatus(user: User) {
     return {
-      ...this.toPublicUser( user ),
-      token: this.signFor( user )
+      ...this.toPublicUser(user),
+      token: this.signFor(user),
     };
   }
 
@@ -84,20 +93,18 @@ export class AuthService {
    * de `isActive` hecho por `PATCH /auth/users/:id` la incrementa, así que un
    * token anterior a una desactivación no revive al reactivar la cuenta.
    */
-  async validateJwtPayload( payload: JWTPayloadInterface ): Promise<User> {
-
+  async validateJwtPayload(payload: JWTPayloadInterface): Promise<User> {
     const { id } = payload;
     const user = await this.userRepository.findOneBy({ id });
 
-    if( !user )
-      throw new UnauthorizedException('Token not valid');
+    if (!user) throw new UnauthorizedException('Token not valid');
 
-    if( !user.isActive )
+    if (!user.isActive)
       throw new UnauthorizedException('User is inactive, talk with an admin ');
 
     // Sin el campo, generacion 0: la de toda cuenta cuyo `isActive` nunca
     // cambio por la API (y la de los tokens firmados antes de que existiera).
-    if( ( payload.tokenVersion ?? 0 ) !== ( user.tokenVersion ?? 0 ) )
+    if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0))
       throw new UnauthorizedException('Token not valid');
 
     return user;
@@ -110,46 +117,43 @@ export class AuthService {
    * Verifica firma y vencimiento y después revalida el estado actual del
    * usuario: el mismo camino que sigue la estrategia HTTP.
    */
-  async authenticateToken( token: string ): Promise<User> {
-
+  async authenticateToken(token: string): Promise<User> {
     let payload: JWTPayloadInterface;
 
     try {
-      payload = await this.jwtService.verifyAsync<JWTPayloadInterface>( token );
+      payload = await this.jwtService.verifyAsync<JWTPayloadInterface>(token);
     } catch {
       throw new UnauthorizedException('Token not valid');
     }
 
-    return this.validateJwtPayload( payload );
+    return this.validateJwtPayload(payload);
   }
 
   /** User JWT de la cuenta, con su generación vigente. */
-  private signFor( user: Pick<User, 'id' | 'tokenVersion'> ): string {
+  private signFor(user: Pick<User, 'id' | 'tokenVersion'>): string {
     const payload: JWTPayloadInterface = {
       id: user.id,
       tokenVersion: user.tokenVersion ?? 0,
     };
 
-    return this.jwtService.sign( payload );
+    return this.jwtService.sign(payload);
   }
 
   /**
    * Representación del usuario en las respuestas de `/auth`: sin el hash de la
    * contraseña ni la generación de sus tokens.
    */
-  private toPublicUser( user: User ) {
+  private toPublicUser(user: User) {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { password, tokenVersion, ...publicUser } = user;
 
     return publicUser;
   }
 
-  private handleDBError(error: any): never {
-    if(error.code === '23505')
-      throw new BadRequestException(error.detail);
+  private handleDBError(error: { code?: string; detail?: string }): never {
+    if (error.code === '23505') throw new BadRequestException(error.detail);
     console.log(error);
 
     throw new InternalServerErrorException('Please check server logs');
   }
-
 }

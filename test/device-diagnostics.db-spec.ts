@@ -547,9 +547,14 @@ describe('Diagnostico de dispositivos (PostgreSQL real)', () => {
       expect(stored.diagnosticsReportedAt!.toISOString()).toBe(
         latest.diagnostics.reportedAt,
       );
-      expect(stored.diagnosticsBatteryLevel).toBe(
-        latest.diagnostics.batteryLevel,
-      );
+      // Dos recibidas en el mismo milisegundo empatan: vale cualquiera de ellas.
+      expect(
+        applied
+          .filter(
+            (b) => b.diagnostics.reportedAt === latest.diagnostics.reportedAt,
+          )
+          .map((b) => b.diagnostics.batteryLevel),
+      ).toContain(stored.diagnosticsBatteryLevel);
 
       // Una descartada lo dice y devuelve lo que habia guardado EN ESE
       // MOMENTO: el diagnostico de otra publicacion de la tanda que se aplico
