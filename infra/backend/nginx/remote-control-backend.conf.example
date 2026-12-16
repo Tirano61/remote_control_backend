@@ -1,0 +1,47 @@
+# Proxy HTTPS del backend. No lo instala ningun script: copiarlo a
+# /etc/nginx/sites-available, cambiar el nombre y los certificados, `nginx -t` y
+# `systemctl reload nginx`. Desplegar el backend no toca Nginx.
+
+map $http_upgrade $remote_control_connection {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 80;
+    server_name api.example.net;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    # Si coturn usa TLS en este mismo servidor, tiene que ser en 5349 y no en 443.
+    listen 443 ssl;
+    server_name api.example.net;
+
+    ssl_certificate     /etc/letsencrypt/live/api.example.net/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.example.net/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+    client_max_body_size 1m;
+
+    # Consulta PostgreSQL en cada peticion y no exige autenticacion. Para un monitor
+    # externo, /health.
+    location = /health/ready {
+        return 404;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Socket.IO (/devices y /technicians). El servidor envia un PING cada
+        # SOCKET_IO_PING_INTERVAL_MS (10 s, maximo 60): la espera tiene que ser mayor.
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $remote_control_connection;
+        proxy_read_timeout 90s;
+    }
+}
