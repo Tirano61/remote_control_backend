@@ -21,15 +21,17 @@ services:
     network_mode: host
 
     # Sin el entrypoint de la imagen, que evalua sus argumentos con `eval` y puede
-    # preguntar la IP publica a un servicio externo.
+    # preguntar la IP publica a un servicio externo. Y sin ningun shell en medio: con
+    # `no-new-privileges`, coturn perderia el permiso para abrir el 443 y seguiria
+    # en marcha sin el.
     entrypoint: ['turnserver', '-c', '/etc/coturn/conf/turnserver.conf']
     command: []
 
     user: '${COTURN_UID:?falta COTURN_UID}:${COTURN_GID:?falta COTURN_GID}'
     read_only: true
     cap_drop: [ALL]
-    # No es para abrir puertos: el binario de la imagen lleva esta capability y el
-    # kernel se niega a ejecutarlo si no esta en el conjunto del contenedor.
+    # Para TLS en 443. Hace falta aunque no se use ese puerto: el binario de la imagen
+    # lleva esta capability y, sin ella, el kernel se niega a ejecutarlo.
     cap_add: [NET_BIND_SERVICE]
     security_opt: ['no-new-privileges:true']
 
