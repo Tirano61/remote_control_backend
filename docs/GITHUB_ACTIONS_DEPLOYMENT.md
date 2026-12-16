@@ -128,6 +128,10 @@ openssl rand -hex 32      # another one for DEVICE_JWT_SECRET
 nano /etc/teamviewer-propio/backend.env
 ```
 
+`DATABASE_URL` ends in `?sslmode=verify-full`. Neon gives it with `require`, which
+today does the same, but the next major version of the driver will stop validating the
+certificate with it.
+
 They stay on the VPS, in a file only root can read. GitHub never has them.
 [Which ones](#production-variables).
 
@@ -190,6 +194,26 @@ journalctl -u remote-control-backend -n 50
 A first deployment that fails has nothing to go back to: the job says so, the service
 keeps retrying and nothing else on the server is affected.
 
+**The first administrator**, only if the database has none. No HTTP route creates it,
+no deployment does, and there is no default account. From the development computer, in
+PowerShell:
+
+```powershell
+$env:DATABASE_URL = Read-Host 'DATABASE_URL de produccion'
+$env:BOOTSTRAP_ADMIN_EMAIL = Read-Host 'Email'
+$env:BOOTSTRAP_ADMIN_FULL_NAME = Read-Host 'Nombre'
+$env:BOOTSTRAP_ADMIN_PASSWORD = Read-Host 'Contrasena, larga y que no se use en otro sitio'
+npm run bootstrap:admin
+Remove-Item Env:DATABASE_URL, Env:BOOTSTRAP_ADMIN_*
+```
+
+It does nothing if there is already an administrator. From then on, accounts are
+created from the console by an administrator (`POST /auth/register`).
+
+If the production database started as a copy of the development one, it carries its
+administrators and their passwords: change them with `npm run reset:admin-password`,
+and deactivate the test accounts.
+
 ### 6. Nginx
 
 `infra/backend/nginx/remote-control-backend.conf.example`: copy it to
@@ -200,6 +224,12 @@ ln -s /etc/nginx/sites-available/remote-control-backend.conf /etc/nginx/sites-en
 nginx -t && systemctl reload nginx
 curl -i https://api.<domain>/health
 ```
+
+The example also limits each source address to 20 requests per second (bursts of 200)
+and 200 open connections, and answers `429` beyond that. The backend has its own limits
+for the login, per address, and takes the address from the `X-Forwarded-For` that this
+file writes: keep `$remote_addr` there. If a CDN is ever put in front, all the clients
+would share the address of the CDN, and both limits have to be reviewed first.
 
 Port 3000 is never opened. If coturn runs on this server with TLS, it has to use 5349:
 443 belongs to Nginx.
@@ -327,16 +357,17 @@ secret of it goes to GitHub.
 
 | Variable | | |
 |---|---|---|
-| `DATABASE_URL` | **required** | The Neon connection string, with `?sslmode=require` |
-| `JWT_SECRET_KEY` | **required** | Signs the technicians' tokens. Its own, not the development one |
-| `DEVICE_JWT_SECRET` | **required** | Signs the tablets' tokens. Different from the previous one |
-| `CORS_ORIGINS` | **required in practice** | `https://` origins of the web console. Empty, the backend starts with the development ones and the browser refuses the console |
+| `DATABASE_URL` | **required** | The Neon connection string, with `?sslmode=verify-full`. Without encryption or without validating the certificate it does not start, except against this same machine |
+| `JWT_SECRET_KEY` | **required** | Signs the technicians' tokens. Its own, not the development one. At least 32 characters |
+| `DEVICE_JWT_SECRET` | **required** | Signs the tablets' tokens. Different from the previous one. At least 32 characters |
+| `CORS_ORIGINS` | **required** | `https://` origins of the web console, without path or final slash. No `*` and no `http://` |
 | `SOCKET_IO_CORS_ORIGINS` | optional | The ones of `CORS_ORIGINS` |
-| `DEVICE_JWT_EXPIRES_IN` | optional | `24h` |
+| `DEVICE_JWT_EXPIRES_IN` | optional | `24h`. A number and its unit: `s`, `m`, `h` or `d` |
 | `SOCKET_IO_PING_INTERVAL_MS`, `SOCKET_IO_PING_TIMEOUT_MS` | optional | `10000` each. [REALTIME.md](REALTIME.md) |
 | `REMOTE_SESSION_DISCONNECT_GRACE_MS`, `REMOTE_SESSION_CONNECTING_TTL_MS`, `REMOTE_SESSION_STARTUP_RECOVERY_MS` | optional | `60000`, `120000`, `90000` |
 | `ICE_STUN_URLS`, `TURN_ENABLED`, `ICE_TURN_URLS`, `TURN_AUTH_SECRET`, `TURN_CREDENTIAL_TTL_SECONDS` | optional | No STUN and no TURN. [ICE_TURN_CONFIGURATION.md](ICE_TURN_CONFIGURATION.md) |
 
+* These rules only apply with `NODE_ENV=production`. Development works as before.
 * `NODE_ENV`, `PORT`, `LISTEN_ADDRESS` and `TZ` have no effect here.
   `DATABASE_SYNCHRONIZE=true` stops the backend from starting.
 * A missing or invalid value also stops it. `journalctl` says which one.
@@ -461,6 +492,8 @@ tables.
 | `hay otro despliegue en marcha` | Wait. The lock disappears with the process that holds it |
 | `ya esta instalada con otro contenido` | That commit was rebuilt with another Node version. If it is not the active one, delete its directory as root |
 | Nginx answers `502` | The backend is down or restarting: `rc-backend-deploy status` |
+| `429` without a `code` | The limits of Nginx: `grep limiting /var/log/nginx/error.log` |
+| `429` with `AUTH_RATE_LIMITED` for everybody at once | Nginx is not sending the client's address in `X-Forwarded-For` |
 | The console logs in but receives no events | The `Upgrade` headers in Nginx, and `SOCKET_IO_CORS_ORIGINS` |
 
 ---

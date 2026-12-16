@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -36,6 +37,8 @@ const UNIQUE_VIOLATION = '23505';
 
 @Injectable()
 export class DevicesService {
+  private readonly logger = new Logger(DevicesService.name);
+
   /** Reintentos ante una colision de `publicId` al insertar. */
   private static readonly PUBLIC_ID_MAX_ATTEMPTS = 5;
 
@@ -231,7 +234,7 @@ export class DevicesService {
     if (pgError?.code === UNIQUE_VIOLATION)
       throw new BadRequestException(pgError.detail);
 
-    console.log(error);
+    this.logger.error(error);
 
     throw new InternalServerErrorException('Please check server logs');
   }

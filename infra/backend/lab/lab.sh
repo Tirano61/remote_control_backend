@@ -98,7 +98,7 @@ as_runner git checkout -q -
 
 as_runner sed -i "s/^async function bootstrap() {/&\n  throw new Error('lab');/" src/main.ts
 build crash; undo
-as_runner sed -i 's/^void bootstrap();\|^bootstrap();/&\nsetTimeout(() => process.exit(1), 8000);/' src/main.ts
+as_runner sh -c 'echo "setTimeout(() => process.exit(1), 8000);" >>src/main.ts'
 build late; undo
 as_runner sed -i "0,/^  @UpdateDateColumn/s//  @Column({ type: 'text', nullable: true })\n  labOnly: string | null;\n\n&/" src/devices/entities/device.entity.ts
 build migration; undo
@@ -134,8 +134,8 @@ refuse 'no arranca nada' systemctl is-active --quiet $SERVICE
 check 'variables: root y 0600' test "$(stat -c %U:%a $ENV_FILE)" = root:600
 
 # Canarios: si alguno aparece en una salida, hay una fuga.
-sed -i -e "s#^DATABASE_URL=.*#DATABASE_URL=$DB/lab#" -e 's/^JWT_SECRET_KEY=.*/JWT_SECRET_KEY=CANARIO-jwt-usuario/' \
-  -e 's/^DEVICE_JWT_SECRET=.*/DEVICE_JWT_SECRET=CANARIO-jwt-dispositivo/' \
+sed -i -e "s#^DATABASE_URL=.*#DATABASE_URL=$DB/lab#" -e 's/^JWT_SECRET_KEY=.*/JWT_SECRET_KEY=CANARIO-jwt-usuario-0123456789abcdef/' \
+  -e 's/^DEVICE_JWT_SECRET=.*/DEVICE_JWT_SECRET=CANARIO-jwt-dispositivo-0123456789abcdef/' \
   -e 's#^CORS_ORIGINS=.*#CORS_ORIGINS=https://consola.example.net#' \
   -e 's/^TURN_ENABLED=.*/TURN_ENABLED=true/' -e 's/^ICE_TURN_URLS=.*/ICE_TURN_URLS=turn:turn.example.net:3478?transport=udp/' \
   -e 's/^TURN_AUTH_SECRET=.*/TURN_AUTH_SECRET=CANARIO-turn-0123456789abcdef0123456789abcdef/' $ENV_FILE
@@ -207,6 +207,12 @@ check 'solo escucha en loopback' test "$(ss -Hltn "sport = :$PORT" | awk '{print
 check 'arranca con el servidor' systemctl is-enabled --quiet $SERVICE
 check 'por Nginx: /health' curl -fsSk --resolve api.example.net:443:127.0.0.1 https://api.example.net/health
 refuse 'por Nginx: /health/ready no se publica' curl -fsSk --resolve api.example.net:443:127.0.0.1 https://api.example.net/health/ready
+# Cada intento dice venir de una direccion distinta: Nginx la sustituye por la real.
+login() { curl -sk --resolve api.example.net:443:127.0.0.1 -H "X-Forwarded-For: 198.51.100.$1" \
+  --json '{"email":"lab@example.net","password":"Lab12345"}' https://api.example.net/auth/login; echo; }
+for n in $(seq 12); do login "$n"; done >$W/out/logins
+check 'por Nginx: los 10 primeros logins se comprueban' test "$(grep -c '"statusCode":401' $W/out/logins)" = 10
+check 'y el resto no, aunque falsifique su direccion' test "$(grep -c AUTH_RATE_LIMITED $W/out/logins)" = 2
 
 section '5 y 6. Actualizacion'
 pid=$(systemctl show $SERVICE -P MainPID)

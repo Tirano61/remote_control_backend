@@ -53,8 +53,18 @@ stop() { # SIGTERM tiene que bastar
   exit 1
 }
 
-# En produccion no crea el esquema: con la base vacia responde, pero no esta lista.
+# En produccion, sin decir que origenes son los de la consola, no arranca.
 start NODE_ENV=production
+for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+if kill -0 "$pid" 2>/dev/null || ! grep -q 'CORS_ORIGINS es obligatoria' "$work/log"; then
+  echo 'smoke-test: arranco en produccion sin CORS_ORIGINS' >&2
+  cat "$work/log" >&2
+  exit 1
+fi
+echo 'ok  produccion sin CORS_ORIGINS -> no arranca'
+
+# En produccion no crea el esquema: con la base vacia responde, pero no esta lista.
+start NODE_ENV=production CORS_ORIGINS=https://console.example.net
 expect /health 200
 expect /health/ready 503
 stop
@@ -63,7 +73,7 @@ stop
 start NODE_ENV=development
 expect /health/ready 200
 stop
-start NODE_ENV=production
+start NODE_ENV=production CORS_ORIGINS=https://console.example.net
 expect /health/ready 200
 expect /auth/check-status 401
 stop
