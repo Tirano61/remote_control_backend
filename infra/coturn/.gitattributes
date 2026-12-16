@@ -1,0 +1,3 @@
+# Estos ficheros los leen `sh`, coturn y nft en Linux: un CRLF los rompe. El
+# checkout en Windows tampoco debe convertirlos.
+* text eol=lf
