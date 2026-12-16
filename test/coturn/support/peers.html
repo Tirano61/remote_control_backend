@@ -92,8 +92,10 @@ async function connect(id, { technician, device, waitGathering, dropDirect, extr
   const toConsole = pipe(tablet, console_);
 
   for (const [name, pc] of [['technician', console_], ['device', tablet]])
-    pc.addEventListener('iceconnectionstatechange', () =>
-      entry.states.push([name, pc.iceConnectionState, Math.round(performance.now() - startedAt)]));
+    // `connectionState`, que es lo que escuchan los dos clientes: puede pasar por
+    // `failed` sin que `iceConnectionState` lo diga.
+    pc.addEventListener('connectionstatechange', () =>
+      entry.states.push([name, pc.connectionState, Math.round(performance.now() - startedAt)]));
 
   entry.control = console_.createDataChannel('control', { ordered: true });
   tablet.addEventListener('datachannel', ({ channel }) => {

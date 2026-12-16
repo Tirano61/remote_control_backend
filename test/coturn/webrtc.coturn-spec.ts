@@ -224,6 +224,23 @@ const chromePath = findChrome();
       );
   });
 
+  it('por que el backend envia `all`: con `relay`, ese mismo 403 hace pasar la conexion por `failed`', async () => {
+    const forced = await configurations();
+    for (const participant of ['technician', 'device'] as const)
+      forced[participant].iceTransportPolicy = 'relay';
+    await connect('forzada', {
+      ...forced,
+      dropDirect: true,
+      extraCandidate: lab.address,
+      aloneMs: 300,
+    });
+
+    // Sin candidatos propios que sigan probando, el rechazo del unico par conocido
+    // es el fin de la conexion para Chrome. Ver docs/COTURN_SECURITY.md.
+    const { states } = await report('forzada');
+    expect(states.map(([, state]) => state)).toContain('failed');
+  });
+
   it('M: se recupera con credenciales nuevas mientras la conexion anterior sigue reservada', async () => {
     await connect('primera', await configurations('udp'));
     // El vencimiento va en segundos: para que la credencial sea otra.
