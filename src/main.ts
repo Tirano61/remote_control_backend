@@ -40,6 +40,17 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
     }),
   );
-  await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
+
+  // Sin esto un SIGTERM (systemd al reiniciar, un Ctrl+C) mata el proceso en el
+  // acto: no se registra la desconexion de las tablets ni se cierra el pool.
+  app.enableShutdownHooks();
+
+  // En produccion LISTEN_ADDRESS=127.0.0.1: solo entra lo que pasa por Nginx.
+  // Por defecto todas las interfaces, porque en desarrollo la tablet llega por
+  // la red local.
+  await app.listen(
+    process.env.PORT ?? 3000,
+    process.env.LISTEN_ADDRESS?.trim() || '0.0.0.0',
+  );
 }
 bootstrap();

@@ -88,4 +88,34 @@ describe('Configuracion de la base de datos', () => {
     expect(autoLoadEntities).toBe(true);
     expect(synchronize).toBe(true);
   });
+
+  it('en produccion no toca el esquema: ni synchronize ni CREATE EXTENSION', () => {
+    expect(
+      options({ DATABASE_URL: NEON_URL, NODE_ENV: 'production' }),
+    ).toMatchObject({ synchronize: false, installExtensions: false });
+  });
+
+  it('en produccion se niega a arrancar si alguien pide synchronize', () => {
+    expect(() =>
+      options({
+        DATABASE_URL: NEON_URL,
+        NODE_ENV: 'production',
+        DATABASE_SYNCHRONIZE: 'true',
+      }),
+    ).toThrow(/DATABASE_SYNCHRONIZE=true no se admite/);
+  });
+
+  it('en desarrollo se puede apagar, y un valor dudoso no se interpreta', () => {
+    expect(
+      options({ DATABASE_URL: NEON_URL, DATABASE_SYNCHRONIZE: 'false' })
+        .synchronize,
+    ).toBe(false);
+    expect(
+      options({ DATABASE_URL: NEON_URL, DATABASE_SYNCHRONIZE: ' ' })
+        .synchronize,
+    ).toBe(true);
+    expect(() =>
+      options({ DATABASE_URL: NEON_URL, DATABASE_SYNCHRONIZE: '0' }),
+    ).toThrow(/debe ser true o false/);
+  });
 });

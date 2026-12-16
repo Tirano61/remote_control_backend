@@ -347,9 +347,9 @@ with no `await` between the check and the registration. A handshake refused by
 the barrier writes nothing.
 
 Backend restart: the timestamps survive. If the process ends without closing
-its sockets (crash, `kill`, a signal), no `lastDisconnectedAt` is written for
+its sockets (crash, `SIGKILL`), no `lastDisconnectedAt` is written for
 the devices that were connected, and none is invented at startup; when they
-reconnect, `lastConnectedAt` moves forward. An orderly `app.close()` writes the
+reconnect, `lastConnectedAt` moves forward. An orderly close (`SIGTERM`, `SIGINT`) writes the
 `lastDisconnectedAt` of every socket it closes before closing the database
 connection.
 
