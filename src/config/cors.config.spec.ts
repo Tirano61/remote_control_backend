@@ -6,7 +6,7 @@ import {
   resolveHttpCorsOrigins,
   resolveSocketIoCorsOrigins,
 } from './cors.config';
-import { SocketIoAdapter } from './socket-io.adapter';
+import { MAX_MESSAGE_BYTES, SocketIoAdapter } from './socket-io.adapter';
 
 /**
  * Contrato de las variables de entorno de CORS.
@@ -67,7 +67,7 @@ describe('CORS configurable', () => {
     // configura en el adaptador y no en el decorador de un gateway.
     const created = jest
       .spyOn(IoAdapter.prototype, 'createIOServer')
-      .mockReturnValue({});
+      .mockReturnValue({ of: () => ({ use: jest.fn() }) });
 
     const adapter = new SocketIoAdapter(
       {} as never,
@@ -82,8 +82,65 @@ describe('CORS configurable', () => {
       cors: { origin: ['https://soporte.example.com'], credentials: true },
       pingInterval: 10_000,
       pingTimeout: 10_000,
+      maxHttpBufferSize: MAX_MESSAGE_BYTES,
+      serveClient: false,
     });
 
     created.mockRestore();
+  });
+
+  describe('con NODE_ENV=production', () => {
+    const production = (env: CorsEnv): CorsEnv => ({
+      NODE_ENV: 'production',
+      ...env,
+    });
+
+    it.each([undefined, '', ' , '])(
+      'sin CORS_ORIGINS (%p) no arranca: no hay origenes de desarrollo',
+      (CORS_ORIGINS) => {
+        expect(() =>
+          resolveHttpCorsOrigins(production({ CORS_ORIGINS })),
+        ).toThrow('CORS_ORIGINS es obligatoria');
+        expect(() =>
+          resolveSocketIoCorsOrigins(production({ CORS_ORIGINS })),
+        ).toThrow('CORS_ORIGINS es obligatoria');
+      },
+    );
+
+    it.each([
+      '*',
+      'http://soporte.example.com',
+      'http://localhost:5173',
+      'https://soporte.example.com/',
+      'https://soporte.example.com/consola',
+      'https://*.example.com',
+      'soporte.example.com',
+      'null',
+    ])('no admite %p', (origin) => {
+      const valid = 'https://soporte.example.com';
+
+      expect(() =>
+        resolveHttpCorsOrigins(
+          production({ CORS_ORIGINS: `${valid},${origin}` }),
+        ),
+      ).toThrow(`No valen: ${origin}`);
+      expect(() =>
+        resolveSocketIoCorsOrigins(
+          production({ CORS_ORIGINS: valid, SOCKET_IO_CORS_ORIGINS: origin }),
+        ),
+      ).toThrow('SOCKET_IO_CORS_ORIGINS');
+    });
+
+    it('admite origenes https, con puerto o sin el', () => {
+      const env = production({
+        CORS_ORIGINS: 'https://soporte.example.com,https://otra.example:8443',
+      });
+
+      expect(resolveHttpCorsOrigins(env)).toEqual([
+        'https://soporte.example.com',
+        'https://otra.example:8443',
+      ]);
+      expect(resolveSocketIoCorsOrigins(env)).toHaveLength(2);
+    });
   });
 });

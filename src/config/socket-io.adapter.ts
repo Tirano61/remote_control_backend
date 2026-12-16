@@ -1,7 +1,16 @@
 import { INestApplicationContext } from '@nestjs/common';
 import { IoAdapter } from '@nestjs/platform-socket.io';
-import type { ServerOptions } from 'socket.io';
+import type { Server, ServerOptions } from 'socket.io';
+import { MAX_SDP_LENGTH } from '../signaling/dto/webrtc-sdp.dto';
 import type { SocketIoHeartbeatConfig } from './socket-io-heartbeat.config';
+
+/**
+ * Tamano maximo de un mensaje, en bytes. El de Socket.IO es 1 MB, y lo puede
+ * ocupar cualquier conexion antes de autenticarse: con el limite de memoria del
+ * servicio bastaban unos cientos. Con 4 bytes por caracter cabe de sobra el
+ * mayor mensaje valido, una SDP de `MAX_SDP_LENGTH`.
+ */
+export const MAX_MESSAGE_BYTES = MAX_SDP_LENGTH * 4;
 
 /**
  * Adaptador de Socket.IO con CORS y heartbeat configurables.
@@ -31,7 +40,7 @@ export class SocketIoAdapter extends IoAdapter {
   }
 
   createIOServer(port: number, options?: ServerOptions): unknown {
-    return super.createIOServer(port, {
+    const server = super.createIOServer(port, {
       ...options,
       cors: {
         origin: this.corsOrigins,
@@ -39,6 +48,15 @@ export class SocketIoAdapter extends IoAdapter {
       },
       pingInterval: this.heartbeat.pingIntervalMs,
       pingTimeout: this.heartbeat.pingTimeoutMs,
-    });
+      maxHttpBufferSize: MAX_MESSAGE_BYTES,
+      // No publicar /socket.io/socket.io.js: ningun cliente lo usa.
+      serveClient: false,
+    }) as Server;
+
+    // Socket.IO crea siempre el namespace `/` y admite a cualquiera en el. Aqui no
+    // lo usa nadie, y era la unica forma de mantener un socket sin autenticarse.
+    server.of('/').use((_socket, next) => next(new Error('Unauthorized')));
+
+    return server;
   }
 }

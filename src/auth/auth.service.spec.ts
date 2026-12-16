@@ -109,6 +109,26 @@ describe('AuthService (generacion de tokens)', () => {
       expect(response.token).toBe('signed-jwt');
     });
 
+    it('una cuenta que no existe cuesta lo mismo que una contrasena incorrecta', async () => {
+      const compare = jest.spyOn(bcrypt, 'compare');
+      const login = (email: string) =>
+        service.loginUser({ email, password: 'Otra12345' });
+
+      userRepository.findOne.mockResolvedValueOnce(null as unknown as User);
+      await expect(login('nadie@acme.com')).rejects.toThrow(
+        'Credentials are not valid',
+      );
+      await expect(login(user.email)).rejects.toThrow(
+        'Credentials are not valid',
+      );
+
+      // Las dos comparan, y contra un hash bcrypt de verdad.
+      expect(compare).toHaveBeenCalledTimes(2);
+      for (const [, hash] of compare.mock.calls)
+        expect(hash).toMatch(/^\$2b\$\d\d\$.{53}$/);
+      compare.mockRestore();
+    });
+
     it('check-status renueva con la generacion vigente y no la devuelve', () => {
       const response = service.checkAuthStatus({ ...user } as User);
 

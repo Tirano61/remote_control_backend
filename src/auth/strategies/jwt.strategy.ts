@@ -4,6 +4,7 @@ import { User } from '../entities/user.entity';
 import { JWTPayloadInterface } from '../interfaces/jwt-payload.interface';
 import { ConfigService } from '@nestjs/config';
 import { Injectable } from '@nestjs/common';
+import { requireJwtSecret } from '../../config/jwt.config';
 import { AuthService } from '../auth.service';
 
 @Injectable()
@@ -13,12 +14,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     configService: ConfigService,
   ) {
-    const jwtSecret = configService.get<string>('JWT_SECRET_KEY');
-    if (!jwtSecret) {
-      throw new Error('JWT_SECRET_KEY no está definido en la configuración');
-    }
     super({
-      secretOrKey: jwtSecret,
+      secretOrKey: requireJwtSecret('JWT_SECRET_KEY', configService),
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
     });
   }
