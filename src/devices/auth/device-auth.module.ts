@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { JwtModule } from '@nestjs/jwt';
+import { JwtModule, JwtSignOptions } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DeviceCredential } from '../entities/device-credential.entity';
@@ -32,8 +32,9 @@ import { DeviceJwtStrategy } from './strategies/device-jwt.strategy';
         signOptions: {
           // Vacia es como ausente. Con `??`, una cadena vacia llegaba a la firma
           // y cada login de una tablet respondia 500.
-          expiresIn:
-            configService.get<string>('DEVICE_JWT_EXPIRES_IN')?.trim() || '24h',
+          expiresIn: (configService
+            .get<string>('DEVICE_JWT_EXPIRES_IN')
+            ?.trim() || '24h') as JwtSignOptions['expiresIn'],
         },
       }),
     }),
