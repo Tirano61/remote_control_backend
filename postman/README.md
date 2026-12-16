@@ -77,9 +77,10 @@ The variables are deliberately **not** the `BOOTSTRAP_ADMIN_*` ones: those tend
 to stay written in a deployment's `.env`, and sharing them would let a bare
 `npm run reset:admin-password` silently put the old password back in place.
 
-The script only changes the `password` column of an account that already exists
-and already holds the `admin` role. It never creates the user, never grants the
-role and never touches `email`, `fullName`, `roles` or `isActive`:
+The script only changes the password of an account that already exists and already
+holds the `admin` role. It also invalidates every token issued before: whoever was
+logged in as that administrator has to log in again. It never creates the user, never
+grants the role and never touches `email`, `fullName`, `roles` or `isActive`:
 
 ```text
 email not registered        Administrator not found.                     exit 1

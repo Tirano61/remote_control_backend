@@ -1,3 +1,5 @@
+import { isProduction } from './production';
+
 /**
  * Origenes permitidos, para HTTP y para Socket.IO.
  *
@@ -14,6 +16,11 @@
  *
  * Sin ninguna de las dos variables se mantienen los origenes de desarrollo que
  * ya usaba el proyecto, de modo que el comportamiento no cambia.
+ *
+ * Con `NODE_ENV=production` no hay valor por defecto: `CORS_ORIGINS` es
+ * obligatoria, y cada origen tiene que ser `https://` y estar escrito como lo
+ * envia el navegador. Uno con barra final no coincidiria nunca, y uno `http://`
+ * mandaria el token del tecnico en claro.
  */
 export const DEFAULT_DEV_CORS_ORIGINS: readonly string[] = [
   'http://localhost:49371', // puerto del servidor dev Flutter (ajusta)
@@ -34,11 +41,46 @@ const parseOrigins = (raw?: string): string[] =>
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0);
 
+const isHttpsOrigin = (origin: string): boolean => {
+  // `URL` admite un `*` en el host, pero la comparacion es literal.
+  if (origin.includes('*')) return false;
+
+  try {
+    const url = new URL(origin);
+
+    return url.protocol === 'https:' && url.origin === origin;
+  } catch {
+    return false;
+  }
+};
+
+const readOrigins = (
+  name: 'CORS_ORIGINS' | 'SOCKET_IO_CORS_ORIGINS',
+  env: CorsEnv,
+): string[] => {
+  const origins = parseOrigins(env[name]);
+  const invalid = isProduction(env)
+    ? origins.filter((origin) => !isHttpsOrigin(origin))
+    : [];
+
+  if (invalid.length > 0)
+    throw new Error(
+      `${name}: con NODE_ENV=production cada origen tiene que ser https://dominio, sin ruta ni barra final. No valen: ${invalid.join(', ')}`,
+    );
+
+  return origins;
+};
+
 /** Origenes de la API HTTP. */
 export const resolveHttpCorsOrigins = (
   env: CorsEnv = process.env,
 ): string[] => {
-  const configured = parseOrigins(env.CORS_ORIGINS);
+  const configured = readOrigins('CORS_ORIGINS', env);
+
+  if (configured.length === 0 && isProduction(env))
+    throw new Error(
+      'CORS_ORIGINS es obligatoria con NODE_ENV=production: los origenes https de la consola web',
+    );
 
   return configured.length > 0 ? configured : [...DEFAULT_DEV_CORS_ORIGINS];
 };
@@ -53,7 +95,7 @@ export const resolveHttpCorsOrigins = (
 export const resolveSocketIoCorsOrigins = (
   env: CorsEnv = process.env,
 ): string[] => {
-  const configured = parseOrigins(env.SOCKET_IO_CORS_ORIGINS);
+  const configured = readOrigins('SOCKET_IO_CORS_ORIGINS', env);
 
   return configured.length > 0 ? configured : resolveHttpCorsOrigins(env);
 };

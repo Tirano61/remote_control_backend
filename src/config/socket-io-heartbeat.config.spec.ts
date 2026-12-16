@@ -12,7 +12,7 @@ import {
   SOCKET_IO_PING_INTERVAL_MS_ENV,
   SOCKET_IO_PING_TIMEOUT_MS_ENV,
 } from './socket-io-heartbeat.config';
-import { SocketIoAdapter } from './socket-io.adapter';
+import { MAX_MESSAGE_BYTES, SocketIoAdapter } from './socket-io.adapter';
 
 describe('resolveSocketIoHeartbeatConfig', () => {
   it('usa 10000/10000 sin variables', () => {
@@ -148,7 +148,7 @@ describe('SocketIoAdapter: heartbeat', () => {
   it('pasa el heartbeat y conserva el CORS y el resto de opciones', () => {
     const created = jest
       .spyOn(IoAdapter.prototype, 'createIOServer')
-      .mockReturnValue({});
+      .mockReturnValue({ of: () => ({ use: jest.fn() }) });
 
     adapterWith(10_000, 10_000).createIOServer(0, {
       path: '/socket.io',
@@ -161,13 +161,15 @@ describe('SocketIoAdapter: heartbeat', () => {
       cors: { origin: ['https://soporte.example.com'], credentials: true },
       pingInterval: 10_000,
       pingTimeout: 10_000,
+      maxHttpBufferSize: MAX_MESSAGE_BYTES,
+      serveClient: false,
     });
   });
 
   it('un decorador de gateway no puede sustituir el heartbeat del servidor', () => {
     const created = jest
       .spyOn(IoAdapter.prototype, 'createIOServer')
-      .mockReturnValue({});
+      .mockReturnValue({ of: () => ({ use: jest.fn() }) });
 
     adapterWith(12_000, 8_000).createIOServer(0, {
       pingInterval: 25_000,
@@ -183,7 +185,7 @@ describe('SocketIoAdapter: heartbeat', () => {
   it('funciona sin opciones (gateway sin decorador con opciones)', () => {
     const created = jest
       .spyOn(IoAdapter.prototype, 'createIOServer')
-      .mockReturnValue({});
+      .mockReturnValue({ of: () => ({ use: jest.fn() }) });
 
     adapterWith(10_000, 10_000).createIOServer(0);
 
@@ -191,6 +193,8 @@ describe('SocketIoAdapter: heartbeat', () => {
       cors: { origin: ['https://soporte.example.com'], credentials: true },
       pingInterval: 10_000,
       pingTimeout: 10_000,
+      maxHttpBufferSize: MAX_MESSAGE_BYTES,
+      serveClient: false,
     });
   });
 });

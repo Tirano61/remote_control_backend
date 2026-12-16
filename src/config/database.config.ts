@@ -1,4 +1,6 @@
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { Client } from 'pg';
+import { isProduction } from './production';
 
 /**
  * Fuente de las variables. Se inyecta para poder probar sin tocar el proceso.
@@ -63,6 +65,30 @@ export const resolveDatabaseSsl = (url: string): DatabaseSslOptions => {
   }
 };
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
+/**
+ * En produccion, fuera de esta maquina solo se conecta cifrado y validando el
+ * certificado: por ahi viajan la contrasena de la base y todos los datos.
+ *
+ * Se le pregunta al propio `pg` que haria con la URL, en vez de mirar
+ * `sslmode`: otros parametros tambien deciden (`uselibpqcompat=true` apaga la
+ * validacion de `require`, `host` cambia el destino).
+ */
+const assertVerifiedTls = (url: string): void => {
+  const client = new Client({ connectionString: url });
+  const ssl = client.ssl as DatabaseSslOptions;
+
+  // Una ruta es un socket Unix: no sale de la maquina.
+  if (LOCAL_HOSTS.includes(client.host) || client.host.startsWith('/')) return;
+
+  if (ssl && (ssl === true || ssl.rejectUnauthorized !== false)) return;
+
+  throw new Error(
+    'DATABASE_URL tiene que cifrar y validar el certificado con NODE_ENV=production: anadir ?sslmode=verify-full',
+  );
+};
+
 export const DATABASE_SYNCHRONIZE_ENV = 'DATABASE_SYNCHRONIZE';
 
 /**
@@ -80,7 +106,7 @@ export const DATABASE_SYNCHRONIZE_ENV = 'DATABASE_SYNCHRONIZE';
  */
 export const resolveSynchronize = (env: DatabaseEnv = process.env): boolean => {
   const raw = env[DATABASE_SYNCHRONIZE_ENV]?.trim();
-  const production = env.NODE_ENV?.trim() === 'production';
+  const production = isProduction(env);
 
   if (raw && raw !== 'true' && raw !== 'false')
     throw new Error(`${DATABASE_SYNCHRONIZE_ENV} debe ser true o false`);
@@ -119,11 +145,14 @@ export const buildTypeOrmOptions = (
     );
 
   const synchronize = resolveSynchronize(env);
+  const ssl = resolveDatabaseSsl(url);
+
+  if (isProduction(env)) assertVerifiedTls(url);
 
   return {
     type: 'postgres',
     url,
-    ssl: resolveDatabaseSsl(url),
+    ssl,
 
     // Las entidades las registra cada modulo con `TypeOrmModule.forFeature`:
     // no hay que mantener una lista aparte aqui.

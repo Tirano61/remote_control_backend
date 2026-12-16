@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Post,
   Body,
   HttpCode,
@@ -13,6 +14,17 @@ import { GetUser } from './decorators/get-user.decorator';
 import { Auth } from './decorators/auth.decorator';
 import { ValidRoles } from './interfaces/valid-roles';
 import { User } from './entities/user.entity';
+import { LimitByClient } from '../common/client-rate-limit';
+import { TokenBucketLimit } from '../common/token-bucket-rate-limiter';
+
+/**
+ * Logins por direccion de origen: 10 seguidos y, despues, 10 por minuto. Deja
+ * sitio a varias personas detras de la misma conexion y a sus equivocaciones.
+ */
+export const LOGIN_RATE_LIMIT: TokenBucketLimit = {
+  capacity: 10,
+  refillIntervalMs: 6_000,
+};
 
 @Controller('auth')
 export class AuthController {
@@ -31,6 +43,7 @@ export class AuthController {
   // Autenticar no crea un recurso: 200, no el 201 por defecto de POST.
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @LimitByClient(LOGIN_RATE_LIMIT)
   loginUser(@Body() loginUserDto: LoginUserDto) {
     return this.authService.loginUser(loginUserDto);
   }
@@ -38,8 +51,12 @@ export class AuthController {
   /**
    * Valida el token actual y devuelve el usuario con un token renovado.
    * Util para que el cliente compruebe la sesion al arrancar.
+   *
+   * `no-store`: la respuesta lleva un token y no debe quedar en la cache en
+   * disco del navegador.
    */
   @Get('check-status')
+  @Header('Cache-Control', 'no-store')
   @Auth()
   checkAuthStatus(@GetUser() user: User) {
     return this.authService.checkAuthStatus(user);

@@ -19,15 +19,21 @@ interface Bucket {
 }
 
 /**
- * Cubetas en MEMORIA de esta instancia, una por clave (la identidad
- * autenticada, nunca un dato del cliente).
+ * Cubetas en MEMORIA de esta instancia, una por clave: la identidad
+ * autenticada o, en los endpoints publicos, la direccion de origen. Nunca un dato
+ * que el cliente elija.
  *
  * Igual que la presencia: con varias instancias cada una llevaria su propia
  * cuenta. Una cubeta llena equivale a no tenerla. Un reinicio del proceso
  * devuelve todas las fichas.
  */
 export class TokenBucketRateLimiter {
+  /** Por debajo no merece la pena buscar cubetas llenas que borrar. */
+  private static readonly MIN_PRUNE_SIZE = 1_000;
+
   private readonly buckets = new Map<string, Bucket>();
+
+  private pruneAt = TokenBucketRateLimiter.MIN_PRUNE_SIZE;
 
   constructor(private readonly limit: TokenBucketLimit) {}
 
@@ -35,6 +41,15 @@ export class TokenBucketRateLimiter {
   tryConsume(key: string, now: number = Date.now()): TokenBucketDecision {
     const { capacity, refillIntervalMs } = this.limit;
     const bucket = this.buckets.get(key);
+
+    // Sin esto, con direcciones de Internet como clave, creceria sin fin.
+    if (!bucket && this.buckets.size >= this.pruneAt) {
+      this.prune(now);
+      this.pruneAt = Math.max(
+        TokenBucketRateLimiter.MIN_PRUNE_SIZE,
+        this.buckets.size * 2,
+      );
+    }
 
     // Un reloj que retrocede no regala ni quita fichas.
     const elapsed = bucket ? Math.max(0, now - bucket.at) : 0;

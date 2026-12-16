@@ -1,19 +1,20 @@
 import {
   CanActivate,
   ExecutionContext,
-  INestApplication,
   UnauthorizedException,
-  ValidationPipe,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthGuard } from '@nestjs/passport';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { Server } from 'http';
 import * as request from 'supertest';
-import { AuthController } from './auth.controller';
+import { AUTH_RATE_LIMITED } from '../common/client-rate-limit';
+import { configureHttpApp } from '../config/http-app.config';
+import { AuthController, LOGIN_RATE_LIMIT } from './auth.controller';
 import { AuthService } from './auth.service';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
@@ -77,7 +78,7 @@ class FakeUserAuthGuard implements CanActivate {
 }
 
 describe('AuthController (HTTP)', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
   let server: Server;
 
   const userRepository = {
@@ -103,16 +104,14 @@ describe('AuthController (HTTP)', () => {
       .useClass(FakeUserAuthGuard)
       .compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestExpressApplication>();
 
-    // Mismas reglas que `main.ts`.
-    app.useGlobalPipes(
-      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }),
-    );
+    // La misma configuracion que `main.ts`.
+    configureHttpApp(app, []);
 
     await app.init();
 
-    server = app.getHttpServer() as Server;
+    server = app.getHttpServer();
   });
 
   beforeEach(() => {
@@ -276,6 +275,25 @@ describe('AuthController (HTTP)', () => {
         .post('/auth/login')
         .send({ email: 'ana@acme.com', password: 'Otro12345' })
         .expect(401);
+    });
+
+    it('a partir de 10 seguidos responde 429 sin mirar la contrasena', async () => {
+      userRepository.findOne.mockResolvedValue(buildUser());
+      const login = () =>
+        request(server)
+          .post('/auth/login')
+          // Su propia direccion: los otros casos no gastan estos intentos.
+          .set('X-Forwarded-For', '203.0.113.50')
+          .send({ email: 'ana@acme.com', password: 'Otro12345' });
+
+      for (let i = 0; i < LOGIN_RATE_LIMIT.capacity; i++)
+        await login().expect(401);
+
+      userRepository.findOne.mockClear();
+      const { body } = (await login().expect(429)) as { body: unknown };
+
+      expect(body).toMatchObject({ code: AUTH_RATE_LIMITED });
+      expect(userRepository.findOne).not.toHaveBeenCalled();
     });
 
     it('rechaza el login de un usuario inactivo', async () => {

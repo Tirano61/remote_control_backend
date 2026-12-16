@@ -95,6 +95,37 @@ describe('Configuracion de la base de datos', () => {
     ).toMatchObject({ synchronize: false, installExtensions: false });
   });
 
+  it.each([
+    'postgresql://u:secreto@ep-x.neon.tech/db?sslmode=verify-full',
+    'postgresql://u:secreto@ep-x.neon.tech/db?sslmode=require&channel_binding=require',
+    // En la misma maquina no hay red que proteger.
+    'postgresql://u:secreto@127.0.0.1:5432/db',
+    'postgresql://u:secreto@localhost/db',
+  ])('en produccion admite %s', (DATABASE_URL) =>
+    expect(() =>
+      options({ DATABASE_URL, NODE_ENV: 'production' }),
+    ).not.toThrow(),
+  );
+
+  it.each([
+    'postgresql://u:secreto@ep-x.neon.tech/db',
+    'postgresql://u:secreto@ep-x.neon.tech/db?sslmode=disable',
+    'postgresql://u:secreto@ep-x.neon.tech/db?sslmode=no-verify',
+    // Parece cifrada y validada, y `pg` no valida.
+    'postgresql://u:secreto@ep-x.neon.tech/db?sslmode=require&uselibpqcompat=true',
+    // Parece local, y `pg` conecta con el otro host.
+    'postgresql://u:secreto@127.0.0.1/db?host=ep-x.neon.tech',
+  ])(
+    'en produccion no arranca con %s: sin cifrar o sin validar el certificado',
+    (DATABASE_URL) => {
+      const start = () => options({ DATABASE_URL, NODE_ENV: 'production' });
+
+      expect(start).toThrow('cifrar y validar el certificado');
+      expect(start).not.toThrow('secreto');
+      expect(() => options({ DATABASE_URL })).not.toThrow();
+    },
+  );
+
   it('en produccion se niega a arrancar si alguien pide synchronize', () => {
     expect(() =>
       options({

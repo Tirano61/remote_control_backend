@@ -7,6 +7,7 @@ import {
 } from '../../test/support/realtime-heartbeat-harness';
 import { DEFAULT_REMOTE_SESSION_LIFECYCLE_CONFIG } from './remote-session-lifecycle.config';
 import { resolveSocketIoHeartbeatConfig } from './socket-io-heartbeat.config';
+import { MAX_MESSAGE_BYTES } from './socket-io.adapter';
 import {
   DEVICE_CONNECTED_EVENT,
   DEVICES_NAMESPACE,
@@ -161,9 +162,9 @@ describe('Heartbeat Socket.IO: handshake real de Engine.IO', () => {
     expect(packet).toMatchObject({
       pingInterval: 10_000,
       pingTimeout: 10_000,
-      // Lo demas no cambia: mismos transportes y mismo limite de payload.
+      // Mismos transportes. El limite es el de `SocketIoAdapter`, no 1 MB.
       upgrades: ['websocket'],
-      maxPayload: 1_000_000,
+      maxPayload: MAX_MESSAGE_BYTES,
     });
   });
 

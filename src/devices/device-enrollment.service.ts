@@ -294,10 +294,8 @@ export class DeviceEnrollmentService {
 
   /**
    * Limita los intentos por codigo: al agotarlos el codigo se invalida y el
-   * tecnico debe generar uno nuevo.
-   *
-   * Pendiente: un rate limiting por IP/dispositivo requiere infraestructura
-   * adicional (throttler compartido o Redis) y queda fuera de este paso.
+   * tecnico debe generar uno nuevo. El limite por direccion de origen es aparte
+   * (`ENROLLMENT_RATE_LIMIT`).
    */
   private async registerFailedAttempts(
     manager: EntityManager,

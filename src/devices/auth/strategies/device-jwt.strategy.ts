@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { requireJwtSecret } from '../../../config/jwt.config';
 import { AuthenticatedDevice, DeviceAuthService } from '../device-auth.service';
 import { DeviceJwtPayload } from '../interfaces/device-jwt-payload.interface';
 
@@ -24,10 +25,10 @@ export class DeviceJwtStrategy extends PassportStrategy(
     configService: ConfigService,
     private readonly deviceAuthService: DeviceAuthService,
   ) {
-    const deviceJwtSecret = configService.get<string>('DEVICE_JWT_SECRET');
-
-    if (!deviceJwtSecret)
-      throw new Error('DEVICE_JWT_SECRET no está definido en la configuración');
+    const deviceJwtSecret = requireJwtSecret(
+      'DEVICE_JWT_SECRET',
+      configService,
+    );
 
     // Compartir secreto haria indistinguibles ambos tipos de token a nivel de firma.
     if (deviceJwtSecret === configService.get<string>('JWT_SECRET_KEY'))

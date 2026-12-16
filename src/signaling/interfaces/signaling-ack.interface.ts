@@ -17,6 +17,9 @@ export enum SignalingErrorCode {
 
   /** El namespace de destino todavia no esta disponible en el servidor. */
   UNAVAILABLE = 'UNAVAILABLE',
+
+  /** Demasiados mensajes seguidos de esa identidad. El mensaje se descarto. */
+  RATE_LIMITED = 'RATE_LIMITED',
 }
 
 /**
