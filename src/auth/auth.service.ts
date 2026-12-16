@@ -2,20 +2,22 @@ import {
   BadRequestException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CreateUserDto } from './dto/create_user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from './entities/user.entity';
-import * as bcrypt from 'bcrypt';
-import { hashPassword } from './password';
+import { hashPassword, verifyPassword } from './password';
 import { LoginUserDto } from './dto/login_user.dto';
 import { JWTPayloadInterface } from './interfaces/jwt-payload.interface';
 import { JwtService } from '@nestjs/jwt';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   /// Inyectado el repositorio de la tabla de usuarios
   constructor(
     @InjectRepository(User)
@@ -41,7 +43,7 @@ export class AuthService {
         token: this.signFor(user),
       };
     } catch (error) {
-      this.handleDBError(error);
+      this.handleDBError(error as { code?: string; detail?: string });
     }
   }
 
@@ -61,9 +63,9 @@ export class AuthService {
       },
     });
 
-    if (!user) throw new UnauthorizedException('Credentials are not valid');
+    const matches = await verifyPassword(password, user?.password);
 
-    if (!bcrypt.compareSync(password, user.password))
+    if (!user || !matches)
       throw new UnauthorizedException('Credentials are not valid');
 
     if (!user.isActive)
@@ -152,7 +154,8 @@ export class AuthService {
 
   private handleDBError(error: { code?: string; detail?: string }): never {
     if (error.code === '23505') throw new BadRequestException(error.detail);
-    console.log(error);
+
+    this.logger.error(error);
 
     throw new InternalServerErrorException('Please check server logs');
   }

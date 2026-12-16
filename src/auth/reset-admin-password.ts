@@ -124,8 +124,13 @@ export const readResetAdminPasswordCredentials = (
  *   colarse como efecto secundario de recuperar una contrasena; se informa en el
  *   resultado y ya.
  *
- * El `UPDATE` lleva unicamente la columna `password`, asi que `email`, `roles`,
+ * El `UPDATE` lleva solo `password` y `tokenVersion`, asi que `email`, `roles`,
  * `fullName`, `isActive` y las marcas de tiempo quedan como estaban.
+ *
+ * `tokenVersion` sube para que los tokens anteriores dejen de valer. Sin eso,
+ * cambiar una contrasena robada no echaba a quien ya habia entrado con ella:
+ * `GET /auth/check-status` renueva el token sin pedirla, indefinidamente. Sus
+ * sockets abiertos pierden el acceso en su siguiente mensaje.
  */
 export const resetAdminPassword = async (
   userRepository: Repository<User>,
@@ -148,7 +153,10 @@ export const resetAdminPassword = async (
 
   await userRepository.update(
     { id: user.id },
-    { password: hashPassword(credentials.password) },
+    {
+      password: hashPassword(credentials.password),
+      tokenVersion: () => '"tokenVersion" + 1',
+    },
   );
 
   return { status: 'updated', email: user.email, isActive: user.isActive };

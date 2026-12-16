@@ -80,12 +80,14 @@ describe('resetAdminPassword', () => {
     );
   });
 
-  it('no modifica ningun campo aparte de la contrasena', async () => {
+  it('solo cambia la contrasena y la generacion de los tokens', async () => {
     await resetAdminPassword(repository(), credentials);
 
-    expect(updatedColumns()).toEqual(['password']);
-    // Nada de `save()` con la entidad entera: un `UPDATE` con una sola columna
-    // no puede arrastrar roles, email, fullName ni isActive.
+    // `tokenVersion`: quien hubiera entrado con la contrasena anterior queda
+    // fuera. El incremento real contra PostgreSQL esta en security.db-spec.ts.
+    expect(updatedColumns()).toEqual(['password', 'tokenVersion']);
+    // Nada de `save()` con la entidad entera: este `UPDATE` no puede arrastrar
+    // roles, email, fullName ni isActive.
     expect(userRepository.save).not.toHaveBeenCalled();
   });
 
@@ -105,7 +107,7 @@ describe('resetAdminPassword', () => {
 
     // Cambiar la contrasena de una cuenta desactivada no da acceso: el login
     // sigue rechazandola. Reactivarla es una decision administrativa aparte.
-    expect(updatedColumns()).toEqual(['password']);
+    expect(updatedColumns()).toEqual(['password', 'tokenVersion']);
   });
 
   it('no crea nada si el email no existe', async () => {
