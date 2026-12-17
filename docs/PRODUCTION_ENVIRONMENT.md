@@ -275,8 +275,10 @@ What it does:
   repeats every check and goes on only if nothing changed.
 * It asks for the email, the full name and the password **in the terminal**; the password
   twice, not shown, never from an argument, the environment, a file or a pipe (with the
-  input redirected it refuses). At least **12** characters in production, plus the rules of
-  `POST /auth/register`: at most 50, upper and lower case, a number or a symbol.
+  input redirected it refuses). **10 to 50** characters in production, with upper and lower
+  case and a number or a symbol: the rules of `POST /auth/register`, whose minimum of 6 is
+  raised to 10. A password this command accepts is also accepted by `POST /auth/login`
+  (6 to 50, the same format rules).
 * It creates the account with the same code as the development command (`bootstrapAdmin`:
   bcrypt, role `admin` only, active) in **one transaction**, under an advisory lock, after
   checking again that there are as many accounts as during the checks and still no
@@ -288,9 +290,10 @@ What it does:
 
 Procedure, when authorized:
 
-1. Generate the password in the password manager: new, 20 to 50 characters, with upper and
-   lower case and a number or symbol. Not one used before, not a development or test one,
-   and not the one in the Git history of `.env.template`.
+1. Generate the password in the password manager: new, 10 to 50 characters (fewer than 10
+   are refused; a longer one is harder to guess), with upper and lower case and a number or
+   symbol. Not one used before, not a development or test one, and not the one in the Git
+   history of `.env.template`.
 2. PowerShell, in the repository root, on a `main` that contains this change, after
    `npm ci`. The terminal must not have the connection:
 
@@ -333,6 +336,13 @@ What this change checked, without the production database:
   no or old schema; development reached through another port; two at once; a failure inside
   the transaction; the real command with a redirected input; no secret in any output; no
   connection left open). Removing the advisory lock makes the concurrency case fail.
+* The minimum of 10 characters, lowered later from 12: 9 are refused, and 10 are accepted
+  when the other rules hold (`src/auth/bootstrap-admin-production.spec.ts`); the same
+  against PostgreSQL 18.7 and 19, where the stored hash passes `verifyPassword`, the
+  comparison of `POST /auth/login`. Once by hand, against the compiled backend and a local
+  database: an administrator created with 10 characters logged in (`200`) and
+  `GET /auth/check-status` answered `200`. Nothing else in the backend refuses 10
+  characters: `POST /auth/login` and `reset:admin-password` take 6 to 50.
 * The password prompt: no echo, backspace (`DEL` and Windows `BS`), arrows, paste, Ctrl+C
   and end of input (`src/common/terminal-prompt.spec.ts`). Not exercised by hand in a real
   Windows terminal.
