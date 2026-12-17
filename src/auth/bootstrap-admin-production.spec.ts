@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -17,6 +19,8 @@ import {
   UsersState,
   validateProductionAdminCredentials,
 } from './bootstrap-admin-production';
+import { LoginUserDto } from './dto/login_user.dto';
+import { hashPassword, verifyPassword } from './password';
 
 /**
  * Lo que `npm run bootstrap:admin:production` rechaza ANTES de conectar con
@@ -96,21 +100,63 @@ describe('validateProductionAdminCredentials', () => {
     ).toThrow('The two passwords are different.');
   });
 
-  it(`en produccion, ${PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH} caracteres como minimo, aunque el DTO admita 6`, () => {
-    const short = 'Short-Pass1';
+  it('en produccion, 10 caracteres como minimo, aunque el DTO admita 6: 9 no, 10 si', () => {
+    expect(PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH).toBe(10);
 
-    expect(short).toHaveLength(PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH - 1);
+    const nine = 'Short-Pa1';
+
+    expect(nine).toHaveLength(9);
     expect(() =>
-      validateProductionAdminCredentials({ ...raw, password: short }, short),
-    ).toThrow(/fewer than 12 characters/);
+      validateProductionAdminCredentials({ ...raw, password: nine }, nine),
+    ).toThrow(
+      new AdminBootstrapError(
+        'The password has fewer than 10 characters, the minimum in production.',
+      ),
+    );
 
-    const exact = 'Exact-Pass12';
+    // 10 justos, y 11, que hasta ahora se rechazaba.
+    for (const password of ['Exact-Pa10', 'Short-Pass1']) {
+      expect(password.length).toBeGreaterThanOrEqual(10);
+      expect(
+        validateProductionAdminCredentials({ ...raw, password }, password)
+          .password,
+      ).toBe(password);
+    }
+  });
 
-    expect(exact).toHaveLength(PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH);
+  it('con 10 caracteres siguen valiendo la mayuscula, la minuscula y el numero o simbolo', () => {
+    for (const password of ['abcdefgh-1', 'ABCDEFGH-1', 'Abcdefghij']) {
+      expect(password).toHaveLength(10);
+      expect(() =>
+        validateProductionAdminCredentials({ ...raw, password }, password),
+      ).toThrow(AdminBootstrapError);
+    }
+
+    // Basta un numero o un simbolo.
+    for (const password of ['Abcdefghi1', 'Abcdefghi!']) {
+      expect(password).toHaveLength(10);
+      expect(
+        validateProductionAdminCredentials({ ...raw, password }, password)
+          .password,
+      ).toBe(password);
+    }
+  });
+
+  it('una contrasena de 10 caracteres que acepta el comando tambien la acepta POST /auth/login', async () => {
+    const password = 'Exact-Pa10';
+    const { email } = validateProductionAdminCredentials(
+      { ...raw, password },
+      password,
+    );
+
+    // Las opciones del ValidationPipe de configureHttpApp.
     expect(
-      validateProductionAdminCredentials({ ...raw, password: exact }, exact)
-        .password,
-    ).toBe(exact);
+      validateSync(plainToInstance(LoginUserDto, { email, password }), {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    ).toEqual([]);
+    expect(await verifyPassword(password, hashPassword(password))).toBe(true);
   });
 
   it('las reglas del DTO siguen valiendo, y ningun mensaje lleva la contrasena ni el email', () => {
