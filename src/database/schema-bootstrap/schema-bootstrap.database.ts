@@ -268,6 +268,9 @@ export const inspectState = async (
       WHERE a.name = 'uuid-ossp'`,
   );
 
+  // De la sesion de OTRO rol, PostgreSQL solo muestra la base y el usuario:
+  // `state` y `backend_type` llegan NULL. Se cuentan como ocultas, no se
+  // descartan. Los procesos del servidor (autovacuum...) no tienen usuario.
   const sessions = await query<{ state: string; count: number }>(
     `SELECT CASE WHEN a.state IS NULL THEN 'hidden'
                  WHEN a.state = 'idle' THEN 'idle'
@@ -276,7 +279,8 @@ export const inspectState = async (
        FROM pg_stat_activity a
       WHERE a.datname = current_database()
         AND a.pid <> pg_backend_pid()
-        AND a.backend_type = 'client backend'
+        AND a.usesysid IS NOT NULL
+        AND (a.backend_type = 'client backend' OR a.backend_type IS NULL)
       GROUP BY 1`,
   );
 
