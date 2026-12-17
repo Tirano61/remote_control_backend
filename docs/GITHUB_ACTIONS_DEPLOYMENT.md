@@ -77,7 +77,12 @@ Steps 2 and 5 change the VPS and step 4 changes GitHub. All are done by an admin
 ### 1. The database
 
 In production the backend **never changes the schema** (see [Migrations](#migrations)),
-so it has to be right before the first deployment. From the development computer, with
+so it has to be right before the first deployment.
+
+**A new, empty production database** (a Neon project of its own) gets its schema once with
+`npm run db:bootstrap:production`: [PRODUCTION_DATABASE_BOOTSTRAP.md](PRODUCTION_DATABASE_BOOTSTRAP.md).
+
+**A database that already has the schema**: from the development computer, with
 the `.env` that points to Neon:
 
 ```bash

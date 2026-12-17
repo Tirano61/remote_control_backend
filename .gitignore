@@ -39,6 +39,8 @@ lerna-debug.log*
 
 # dotenv environment variable files
 .env
+# Conexion a la base de produccion (docs/PRODUCTION_DATABASE_BOOTSTRAP.md)
+.env.production
 .env.development.local
 .env.test.local
 .env.production.local
