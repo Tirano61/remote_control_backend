@@ -953,6 +953,9 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
       /Stopped: fault injected while creating remote_sessions/,
     );
     expect(output).not.toContain('Committed.');
+    expect(output).toContain(
+      'Not committed: PostgreSQL discards the whole transaction, so nothing was created.',
+    );
     // Llego a enviar las cinco primeras tablas y la extension...
     expect(
       ddlOf(statements).filter((sql) => sql.startsWith('CREATE TABLE')),

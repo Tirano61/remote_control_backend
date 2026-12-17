@@ -493,7 +493,16 @@ export const runSchemaBootstrap = async (
       );
 
     print(`Applying ${plan.length} statements in one transaction...`);
-    await applyPlan(dataSource, guard, plan, identity.schema, tables);
+
+    try {
+      await applyPlan(dataSource, guard, plan, identity.schema, tables);
+    } catch (error) {
+      print(
+        'Not committed: PostgreSQL discards the whole transaction, so nothing was created. If the connection dropped during COMMIT itself, --check tells whether the schema exists.',
+      );
+      throw error;
+    }
+
     print('Committed.');
     print();
 

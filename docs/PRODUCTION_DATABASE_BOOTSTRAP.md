@@ -237,8 +237,8 @@ PostgreSQL 17.12 and 18.7. 25 statements:
 | Situation | What to do |
 |---|---|
 | `--check` or `--execute` stopped | Nothing changed. Fix the cause and run `--check` again |
-| `--execute` failed halfway | The transaction was rolled back: the database is as it was. `--check` again |
-| The output was lost after `Committed.` | `--verify` |
+| `--execute` failed halfway (`Not committed: ...`) | The transaction was rolled back: the database is as it was. `--check` again |
+| The connection dropped during `COMMIT` itself, or the output was lost | `--check`: exit 0 means nothing was created; exit 3 with `The schema already exists`, run `--verify` |
 | `--verify` ends with exit 4 right after the creation | Nothing undoes it automatically, and this command never drops anything. With no data in it, recreate the database (or restore the Neon branch to before the creation) from the Neon console, find the cause, and start again |
 
 ---
