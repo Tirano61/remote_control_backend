@@ -360,7 +360,7 @@ the Flutter clients are not involved.
 
 That command is for development. The production database has its own,
 `npm run bootstrap:admin:production`, with the same result (one active account
-with the role `admin`, only if there is none) and a password of at least 12
+with the role `admin`, only if there is none) and a password of 10 to 50
 characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
 
 Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
