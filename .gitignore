@@ -45,6 +45,12 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+# Cualquier otra copia de variables (un respaldo, el backend.env del VPS): nunca a
+# git. Las plantillas, que no llevan valores, si (docs/PRODUCTION_ENVIRONMENT.md).
+.env.*
+!.env.template
+*.env
+!*.env.example
 
 # temp directory
 .temp
