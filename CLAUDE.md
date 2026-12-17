@@ -211,11 +211,12 @@ Administrative bootstrap/password recovery is CLI-only.
 Never expose it as HTTP endpoints.
 
 ```text
-npm run bootstrap:admin        creates the first administrator
-npm run reset:admin-password   changes the password of an existing administrator
+npm run bootstrap:admin              creates the first administrator (development, reads .env)
+npm run bootstrap:admin:production   the same in the production database (.env.production only)
+npm run reset:admin-password         changes the password of an existing administrator
 ```
 
-Neither creates an HTTP route, and neither promotes, demotes or activates an
+None creates an HTTP route, and none promotes, demotes or activates an
 account.
 
 ---

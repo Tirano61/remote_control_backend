@@ -153,14 +153,18 @@ const describeError = (error: unknown): string => {
 
 const CONNECTION_TIMEOUT_MS = 20_000;
 
-/** La base de desarrollo, solo para leer su identidad, en una transaccion READ ONLY. */
-const readReferenceIdentity = async (
+/**
+ * La base de desarrollo, solo para leer su identidad, en una transaccion READ
+ * ONLY. Tambien la usa `npm run bootstrap:admin:production`.
+ */
+export const readReferenceIdentity = async (
   reference: DatabaseTarget,
+  applicationName = SCHEMA_BOOTSTRAP_APPLICATION_NAME,
 ): Promise<ServerIdentity> => {
   const client = new Client({
     connectionString: reference.url,
     ssl: resolveDatabaseSsl(reference.url),
-    application_name: SCHEMA_BOOTSTRAP_APPLICATION_NAME,
+    application_name: applicationName,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
   });
 
@@ -225,7 +229,7 @@ const openTarget = async (
 };
 
 /** Huellas de los identificadores del servidor: comparables, no reveladores. */
-const describeIdentity = (identity: ServerIdentity): string =>
+export const describeIdentity = (identity: ServerIdentity): string =>
   [
     identity.systemIdentifier
       ? `system #${fingerprint(identity.systemIdentifier)}`

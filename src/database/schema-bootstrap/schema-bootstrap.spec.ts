@@ -811,8 +811,9 @@ describe('las entidades de la inicializacion', () => {
 });
 
 describe('ningun arranque inicializa ni sincroniza el esquema', () => {
-  it('nada en src/ importa la inicializacion, salvo ella misma', () => {
-    const importers: string[] = [];
+  /** Los ficheros de src/, fuera de esta carpeta, que mencionan `pattern`. */
+  const filesMentioning = (pattern: RegExp): string[] => {
+    const found: string[] = [];
     const walk = (folder: string) => {
       for (const name of readdirSync(folder)) {
         const path = join(folder, name);
@@ -821,15 +822,43 @@ describe('ningun arranque inicializa ni sincroniza el esquema', () => {
           if (name !== 'schema-bootstrap') walk(path);
         } else if (
           name.endsWith('.ts') &&
-          /schema-bootstrap/.test(readFileSync(path, 'utf8'))
+          pattern.test(readFileSync(path, 'utf8'))
         )
-          importers.push(relative(REPO_ROOT, path));
+          found.push(relative(REPO_ROOT, path).replace(/\\/g, '/'));
       }
     };
 
     walk(join(REPO_ROOT, 'src'));
 
-    expect(importers).toEqual([]);
+    return found.sort();
+  };
+
+  /**
+   * Comandos de consola que reutilizan las comprobaciones de la base de destino
+   * (fichero explicito, identidad, TLS). No los importa la aplicacion: lo
+   * comprueba la prueba siguiente.
+   */
+  const CONSOLE_COMMANDS = ['src/auth/bootstrap-admin-production.ts'];
+
+  it('nada en src/ importa la inicializacion, salvo ella misma y los comandos de consola', () => {
+    expect(filesMentioning(/schema-bootstrap/)).toEqual(
+      [
+        ...CONSOLE_COMMANDS,
+        ...CONSOLE_COMMANDS.map((file) => file.replace(/\.ts$/, '.spec.ts')),
+      ].sort(),
+    );
+  });
+
+  it('y nada en src/ importa esos comandos de consola, salvo sus pruebas', () => {
+    for (const command of CONSOLE_COMMANDS) {
+      const module = command.replace(/^.*\//, '').replace(/\.ts$/, '');
+
+      expect(
+        filesMentioning(new RegExp(`['/]${module}['"]`)).filter(
+          (file) => !file.endsWith('.spec.ts'),
+        ),
+      ).toEqual([]);
+    }
   });
 
   it('solo `db:bootstrap:production` la ejecuta; ningun start, ni el despliegue', () => {
