@@ -177,8 +177,10 @@ is applied. It is the confirmation: read the plan before using it.
 It never uses `dropSchema`, `DROP`, `TRUNCATE`, data from development, seeds or default
 users. The connection is closed also after an error.
 
-Then: the first administrator, with `npm run bootstrap:admin`. It takes `DATABASE_URL`
-from the process before `.env`: make sure it points to production.
+Then: the first administrator, with `npm run bootstrap:admin:production`, which takes the
+connection from `.env.production` in the same way:
+[PRODUCTION_ENVIRONMENT.md](PRODUCTION_ENVIRONMENT.md#the-first-administrator). Not
+`npm run bootstrap:admin`, the development one, which loads `.env`.
 
 ---
 

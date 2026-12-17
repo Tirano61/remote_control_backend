@@ -358,6 +358,11 @@ if the database holds no administrator yet. It never promotes an existing
 account. Details in `postman/README.md`. No HTTP endpoint takes part in this and
 the Flutter clients are not involved.
 
+That command is for development. The production database has its own,
+`npm run bootstrap:admin:production`, with the same result (one active account
+with the role `admin`, only if there is none) and a password of at least 12
+characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
+
 Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
 the roles of an existing account, or deleting it, is not exposed through the API.
 

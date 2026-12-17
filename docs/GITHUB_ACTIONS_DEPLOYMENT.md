@@ -49,6 +49,7 @@ infra/backend/
   bin/rc-backend-deploy          the only command the CI key can run
   systemd/  sudoers/             the service, and the one thing `deploy` may do as root
   backend.env.example            production variables, empty
+  fill-secrets.sh                generates the JWT secrets on the VPS, without showing them
   nginx/                         example of the HTTPS proxy; nobody installs it
   ci/build-artifact.sh           packages a compiled commit
   ci/smoke-test.sh               starts the package against a throwaway PostgreSQL
@@ -128,17 +129,16 @@ warnings (`AVISO`): one appears if `sshd` would not let `deploy` in.
 ### 3. The variables
 
 ```bash
-openssl rand -hex 32      # one for JWT_SECRET_KEY
-openssl rand -hex 32      # another one for DEVICE_JWT_SECRET
-nano /etc/teamviewer-propio/backend.env
+bash /root/rc-setup/infra/backend/fill-secrets.sh    # both JWT secrets, never shown
+nano /etc/teamviewer-propio/backend.env              # DATABASE_URL, CORS_ORIGINS
 ```
 
-`DATABASE_URL` ends in `?sslmode=verify-full`. Neon gives it with `require`, which
-today does the same, but the next major version of the driver will stop validating the
-certificate with it.
+`DATABASE_URL` is the one of the **production** Neon project and ends in
+`?sslmode=verify-full`. Neon gives it with `require`, which today does the same, but the
+next major version of the driver will stop validating the certificate with it.
 
 They stay on the VPS, in a file only root can read. GitHub never has them.
-[Which ones](#production-variables).
+[Which ones, and how to check the file](PRODUCTION_ENVIRONMENT.md).
 
 ### 4. GitHub
 
@@ -200,17 +200,10 @@ A first deployment that fails has nothing to go back to: the job says so, the se
 keeps retrying and nothing else on the server is affected.
 
 **The first administrator**, only if the database has none. No HTTP route creates it,
-no deployment does, and there is no default account. From the development computer, in
-PowerShell:
-
-```powershell
-$env:DATABASE_URL = Read-Host 'DATABASE_URL de produccion'
-$env:BOOTSTRAP_ADMIN_EMAIL = Read-Host 'Email'
-$env:BOOTSTRAP_ADMIN_FULL_NAME = Read-Host 'Nombre'
-$env:BOOTSTRAP_ADMIN_PASSWORD = Read-Host 'Contrasena, larga y que no se use en otro sitio'
-npm run bootstrap:admin
-Remove-Item Env:DATABASE_URL, Env:BOOTSTRAP_ADMIN_*
-```
+no deployment does, and there is no default account. From the development computer, with
+`npm run bootstrap:admin:production` (`--check`, then `--execute --confirm <token>`):
+it takes the connection only from `.env.production` and asks for the password in the
+terminal. [The procedure](PRODUCTION_ENVIRONMENT.md#the-first-administrator).
 
 It does nothing if there is already an administrator. From then on, accounts are
 created from the console by an administrator (`POST /auth/register`).
@@ -378,8 +371,12 @@ secret of it goes to GitHub.
 * A missing or invalid value also stops it. `journalctl` says which one.
 * Changing `JWT_SECRET_KEY` logs out every technician. Changing `DEVICE_JWT_SECRET` makes
   every tablet log in again with its credential; it does not lose its enrollment.
-* `bootstrap:admin` and `reset:admin-password` need the development tools: they run from
-  the development computer, not on the VPS.
+* Before restarting after an edit, check the file with the release's own rules:
+  [Checking the file](PRODUCTION_ENVIRONMENT.md#checking-the-file).
+* `bootstrap:admin:production` and `reset:admin-password` need the development tools: they
+  run from the development computer, not on the VPS.
+
+Types, defaults, rules and which ones are secret: [PRODUCTION_ENVIRONMENT.md](PRODUCTION_ENVIRONMENT.md#inventory).
 
 ---
 

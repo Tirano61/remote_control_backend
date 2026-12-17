@@ -72,10 +72,28 @@ export const readBootstrapAdminCredentials = (
         'They must be provided for this run.',
     );
 
-  const credentials: BootstrapAdminCredentials = {
-    email: normalizeEmail(env[BOOTSTRAP_ADMIN_ENV_KEYS.email] as string),
+  return validateBootstrapAdminCredentials({
+    email: env[BOOTSTRAP_ADMIN_ENV_KEYS.email] as string,
     password: env[BOOTSTRAP_ADMIN_ENV_KEYS.password] as string,
-    fullName: (env[BOOTSTRAP_ADMIN_ENV_KEYS.fullName] as string).trim(),
+    fullName: env[BOOTSTRAP_ADMIN_ENV_KEYS.fullName] as string,
+  });
+};
+
+/**
+ * Normaliza y valida los datos del administrador, vengan de donde vengan (del
+ * entorno aqui, de preguntas en el terminal en
+ * `npm run bootstrap:admin:production`).
+ *
+ * La validacion es la del propio `CreateUserDto`, no una copia. Lanza `Error`
+ * con las reglas incumplidas, nunca con los valores.
+ */
+export const validateBootstrapAdminCredentials = (
+  raw: BootstrapAdminCredentials,
+): BootstrapAdminCredentials => {
+  const credentials: BootstrapAdminCredentials = {
+    email: normalizeEmail(raw.email),
+    password: raw.password,
+    fullName: raw.fullName.trim(),
   };
 
   const errors = validateSync(
