@@ -55,7 +55,7 @@ import { ValidRoles } from './interfaces/valid-roles';
  * - pregunta el email, el nombre y la contrasena en el terminal, la contrasena
  *   dos veces y sin mostrarla. Nunca la lee de un argumento, del entorno, de un
  *   fichero ni de una tuberia;
- * - en produccion exige 12 caracteres, ademas de las reglas de `CreateUserDto`;
+ * - en produccion exige 10 caracteres, ademas de las reglas de `CreateUserDto`;
  * - crea la cuenta con `bootstrapAdmin` (la misma logica que el de desarrollo)
  *   en UNA transaccion, bajo un cerrojo, y vuelve a comprobar que sigue sin
  *   haber ningun administrador.
@@ -75,8 +75,12 @@ export const ADMIN_BOOTSTRAP_APPLICATION_NAME = 'rc-admin-bootstrap';
  */
 export const ADMIN_BOOTSTRAP_LOCK: readonly [number, number] = [0x52434142, 1];
 
-/** Minimo en produccion. `POST /auth/register` sigue admitiendo 6. */
-export const PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH = 12;
+/**
+ * Minimo en produccion (10 a 50 caracteres; el maximo es el de `CreateUserDto`).
+ * `POST /auth/register` sigue admitiendo 6, y `POST /auth/login` acepta
+ * cualquier contrasena de 6 a 50 con las mismas reglas de formato.
+ */
+export const PRODUCTION_ADMIN_PASSWORD_MIN_LENGTH = 10;
 
 export const EXIT_ADMIN_OK = 0;
 /** Una comprobacion fallo o algo no se pudo hacer: no se creo nada. */
@@ -168,7 +172,7 @@ export const parseAdminBootstrapArguments = (
 
 /**
  * Las reglas de `CreateUserDto` (via `validateBootstrapAdminCredentials`), dos
- * entradas iguales y, en produccion, 12 caracteres como minimo. Ningun mensaje
+ * entradas iguales y, en produccion, 10 caracteres como minimo. Ningun mensaje
  * lleva un valor.
  */
 export const validateProductionAdminCredentials = (

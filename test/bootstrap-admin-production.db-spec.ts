@@ -14,7 +14,7 @@ import {
   EXIT_ADMIN_REFUSED,
   runProductionAdminBootstrap,
 } from '../src/auth/bootstrap-admin-production';
-import { hashPassword } from '../src/auth/password';
+import { hashPassword, verifyPassword } from '../src/auth/password';
 import {
   PromptCancelledError,
   TerminalPrompt,
@@ -34,6 +34,8 @@ const REPO_ROOT = join(__dirname, '..');
 const OWNER = 'rc_admin_bootstrap_owner';
 const PASSWORD = 'Db-Spec-Secret-4tWz';
 const ADMIN_PASSWORD = 'Admin-Prod-Pass-2026';
+/** El minimo de produccion justo: 10 caracteres. */
+const TEN_CHARACTER_PASSWORD = 'Ten-Chars1';
 const ANSWERS = [
   '  First.Admin@Example.NET ',
   '  Primer Administrador ',
@@ -301,7 +303,7 @@ describe('primer administrador de produccion contra PostgreSQL', () => {
     expect(asked).toEqual([
       '  Email: ',
       '  Full name: ',
-      expect.stringMatching(/^ {2}Password \(not shown; 12-50 characters/),
+      expect.stringMatching(/^ {2}Password \(not shown; 10-50 characters/),
       '  Password again: ',
     ]);
     expect(output).toContain('Committed.');
@@ -432,13 +434,52 @@ describe('primer administrador de produccion contra PostgreSQL', () => {
     expect(await usersOf(database)).toEqual(before);
   });
 
+  it('con 10 caracteres justos crea el administrador, y la comprobacion del login la acepta', async () => {
+    const database = await createDatabase('ten');
+    const token = await check(database);
+
+    expect(TEN_CHARACTER_PASSWORD).toHaveLength(10);
+
+    const { code, output } = await run(
+      ['--execute', '--confirm', token],
+      urlOf(database),
+      {
+        prompt: scripted([
+          ...ANSWERS.slice(0, 2),
+          TEN_CHARACTER_PASSWORD,
+          TEN_CHARACTER_PASSWORD,
+        ]).prompt,
+      },
+    );
+
+    expect(code).toBe(EXIT_ADMIN_OK);
+    expect(output).toContain('Committed.');
+    expect(output).not.toContain(TEN_CHARACTER_PASSWORD);
+
+    const users = await usersOf(database);
+
+    expect(users).toHaveLength(1);
+    expect(users[0].roles).toEqual(['admin']);
+    // `verifyPassword` es lo que compara `POST /auth/login`.
+    expect(
+      await verifyPassword(TEN_CHARACTER_PASSWORD, users[0].password),
+    ).toBe(true);
+    expect(
+      await verifyPassword(
+        TEN_CHARACTER_PASSWORD.slice(0, 9),
+        users[0].password,
+      ),
+    ).toBe(false);
+  });
+
   it('contrasenas distintas, corta, invalida o Ctrl+C: nada; y el mismo token sigue sirviendo', async () => {
     const database = await createDatabase('answers');
     const token = await check(database);
 
     for (const answers of [
       [...ANSWERS.slice(0, 3), `${ADMIN_PASSWORD}x`],
-      [...ANSWERS.slice(0, 2), 'Short-Pass1', 'Short-Pass1'],
+      // 9 caracteres: uno menos que el minimo.
+      [...ANSWERS.slice(0, 2), 'Short-Pa1', 'Short-Pa1'],
       [...ANSWERS.slice(0, 2), 'all-lower-case-123', 'all-lower-case-123'],
       ['not-an-email', ...ANSWERS.slice(1)],
       ANSWERS.slice(0, 2),
@@ -688,6 +729,7 @@ describe('primer administrador de produccion contra PostgreSQL', () => {
     for (const secret of [
       PASSWORD,
       ADMIN_PASSWORD,
+      TEN_CHARACTER_PASSWORD,
       OWNER,
       `${host}:${port}`,
       'postgresql://',
