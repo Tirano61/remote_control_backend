@@ -15,10 +15,13 @@ import { CreateDeviceDto } from './dto/create-device.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 
 /**
- * Endpoints administrativos de dispositivos.
+ * Dispositivos, para usuarios autenticados (User JWT). La tablet tiene su propia
+ * identidad y nunca entra por aqui.
  *
- * Son para usuarios autenticados (tecnicos/admin). La tablet tendra su propia
- * identidad y credencial en un paso posterior: este JWT no es para dispositivos.
+ * Leer es de cualquier tecnico: lo necesita para asistir. Administrar (crear,
+ * editar, habilitar, deshabilitar y enrolar) es solo de `admin`: cada ruta que
+ * escribe lleva su propio `@Auth(ValidRoles.admin)`, que prevalece sobre el del
+ * controlador.
  */
 @Controller('devices')
 @Auth(ValidRoles.admin, ValidRoles.tecnico)
@@ -29,6 +32,7 @@ export class DevicesController {
   ) {}
 
   @Post()
+  @Auth(ValidRoles.admin)
   create(@Body() createDeviceDto: CreateDeviceDto) {
     return this.devicesService.create(createDeviceDto);
   }
@@ -44,8 +48,12 @@ export class DevicesController {
     return this.devicesService.findOne(id);
   }
 
-  /** Al dejar el dispositivo inactivo se cierran sus conexiones abiertas. */
+  /**
+   * Dejar el dispositivo inactivo es una revocacion: ver
+   * `DevicesService.update`.
+   */
   @Patch(':id')
+  @Auth(ValidRoles.admin)
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateDeviceDto: UpdateDeviceDto,
@@ -58,6 +66,7 @@ export class DevicesController {
    * El codigo se devuelve en texto plano una unica vez.
    */
   @Post(':id/enrollment')
+  @Auth(ValidRoles.admin)
   createEnrollment(@Param('id', ParseUUIDPipe) id: string) {
     return this.deviceEnrollmentService.createEnrollmentCode(id);
   }
