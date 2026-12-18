@@ -205,6 +205,15 @@ describe('DevicesGateway (Socket.IO)', () => {
                   Object.assign(target, changes),
                 save: (_entity: unknown, updated: Device) =>
                   deviceRepository.save(updated),
+                // La invalidacion de codigos de activacion, que aqui no se prueba: es de
+                // `test/device-administration.db-spec.ts`.
+                createQueryBuilder: () => ({
+                  update: jest.fn().mockReturnThis(),
+                  set: jest.fn().mockReturnThis(),
+                  where: jest.fn().mockReturnThis(),
+                  andWhere: jest.fn().mockReturnThis(),
+                  execute: () => Promise.resolve(),
+                }),
               }),
           },
         },

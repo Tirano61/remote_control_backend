@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "846f6c90-5271-4858-83c8-d616d8da10ab",
     "name": "remote_control_backend",
-    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.",
+    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.\n\n{{userToken}} has to be an administrator's to manage users and devices (Register\nuser, List users, Deactivate/Reactivate user, Create device, Update device,\nGenerate enrollment). A technician's is enough for everything else.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -161,8 +161,8 @@
                   "    pm.expect(body.isActive).to.eql(true);",
                   "  });",
                   "",
-                  "  pm.test('The password is never returned', function () {",
-                  "    pm.expect(body).to.not.have.property('password');",
+                  "  pm.test('Exactly id, email, fullName, roles and isActive: no password, no token', function () {",
+                  "    pm.expect(body).to.have.all.keys('id', 'email', 'fullName', 'roles', 'isActive');",
                   "  });",
                   "",
                   "  pm.test('The created user has an id', function () {",
@@ -201,7 +201,7 @@
                 "register"
               ]
             },
-            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nThe `token` in the response belongs to the CREATED user, not to the admin who\nmade the call, so this request deliberately does not overwrite {{userToken}}.\n\nThe password in the body is a throwaway example value for local testing.\n\nThe id of the created user is stored in {{managedUserId}}, which Deactivate user\nand Reactivate user act on.",
+            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nAn email that already has an account answers 400 with code USER_EMAIL_TAKEN; any\nother 400 has no code. The email is stored in lower case, and that is how it logs in.\n\nThe response has exactly id, email, fullName, roles and isActive. There is no token:\nthe new user gets theirs with Login user. {{userToken}} keeps being the admin's.\n\nThe password in the body is a throwaway example value for local testing.\n\nThe id of the created user is stored in {{managedUserId}}, which Deactivate user\nand Reactivate user act on.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"tecnico@example.com\",\n  \"password\": \"Abc12345\",\n  \"fullName\": \"Ana Torres\",\n  \"roles\": [\n    \"tecnico\"\n  ]\n}",
@@ -211,6 +211,94 @@
                 }
               }
             }
+          },
+          "response": []
+        },
+        {
+          "name": "List users",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('Paginated envelope: items, page, limit, total, totalPages', function () {",
+                  "    pm.expect(body).to.have.all.keys('items', 'page', 'limit', 'total', 'totalPages');",
+                  "    pm.expect(body.items).to.be.an('array');",
+                  "    pm.expect(body.totalPages).to.eql(Math.ceil(body.total / body.limit));",
+                  "  });",
+                  "",
+                  "  pm.test('Each account has exactly id, email, fullName, roles and isActive', function () {",
+                  "    body.items.forEach(function (item) {",
+                  "      pm.expect(item).to.have.all.keys('id', 'email', 'fullName', 'roles', 'isActive');",
+                  "    });",
+                  "  });",
+                  "",
+                  "  pm.test('No password, token or token data anywhere', function () {",
+                  "    pm.expect(pm.response.text()).to.not.match(/password|token/i);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/users?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-10000, default 1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20",
+                  "description": "1-100, default 20"
+                },
+                {
+                  "key": "role",
+                  "value": "tecnico",
+                  "description": "admin, tecnico, sales or user. Accounts holding it, alone or with others.",
+                  "disabled": true
+                },
+                {
+                  "key": "isActive",
+                  "value": "true",
+                  "description": "true or false. Omitted: both.",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "torres",
+                  "description": "Part of fullName or email, 1-100 characters. Ignores case and accents.",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Accounts of the backend, by name. Requires an admin token: tecnico, sales and user\nget 403.\n\nThe filters are included disabled and combine with AND. An unknown, repeated or empty\nparameter is 400. A page beyond the last one is 200 with no items and the real total.\n\nStores nothing."
           },
           "response": []
         },
@@ -426,7 +514,7 @@
                 "devices"
               ]
             },
-            "description": "Step 02 of the end-to-end flow.\n\nAll fields are optional; an empty body {} is accepted. The backend generates\nid and publicId. The device is created with no credential: it cannot\nauthenticate until it is enrolled.\n\nStores: deviceId, publicId.",
+            "description": "Step 02 of the end-to-end flow. Requires an admin token: a `tecnico` gets 403.\n\nAll fields are optional; an empty body {} is accepted. The backend generates\nid and publicId. The device is created with no credential: it cannot\nauthenticate until it is enrolled.\n\nStores: deviceId, publicId.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Tablet Tolva 01\",\n  \"manufacturer\": \"Samsung\",\n  \"model\": \"SM-X210\",\n  \"androidVersion\": \"14\",\n  \"appVersion\": \"1.0.0\"\n}",
@@ -480,7 +568,7 @@
                 "devices"
               ]
             },
-            "description": "All devices, newest first. Each row carries its realtime isOnline."
+            "description": "All devices, newest first. For admin and tecnico. Each row carries its realtime isOnline."
           },
           "response": []
         },
@@ -548,7 +636,7 @@
                 "{{deviceId}}"
               ]
             },
-            "description": "One device by its UUID. A non-UUID id returns 400 before the handler runs.\n\ndiagnostics is null until the device publishes them (07 - Device diagnostics)."
+            "description": "One device by its UUID. For admin and tecnico. A non-UUID id returns 400 before the handler runs.\n\ndiagnostics is null until the device publishes them (07 - Device diagnostics)."
           },
           "response": []
         },
@@ -599,7 +687,7 @@
                 "{{deviceId}}"
               ]
             },
-            "description": "Updates the administrative fields of a device. Only the properties present in\nthe body are applied. id, publicId, createdAt and updatedAt are rejected.\n\nThis body only renames the device on purpose. Sending \"isActive\": false revokes the\ndevice: its live remote session is closed with endedBy SYSTEM in the same\ntransaction, every open Socket.IO connection of the device is force-closed and\nall its REST calls fail with 401, which would interrupt the end-to-end flow.",
+            "description": "Updates the administrative fields of a device. Requires an admin token: a\n`tecnico` gets 403. Only the properties present in\nthe body are applied. id, publicId, createdAt and updatedAt are rejected.\n\nThis body only renames the device on purpose. Sending \"isActive\": false revokes the\ndevice: its pending activation code is invalidated for good and its live remote\nsession closed with endedBy SYSTEM in the same transaction, every open Socket.IO connection of the device is force-closed and\nall its REST calls fail with 401, which would interrupt the end-to-end flow.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Tablet Tolva 02\"\n}",
@@ -675,7 +763,7 @@
                 "enrollment"
               ]
             },
-            "description": "Step 03 of the end-to-end flow.\n\nGenerates the 6-digit activation code the technician reads out to the user of\nthe tablet. Issuing a new code revokes every previous pending code of that\ndevice. The code travels in clear text once, in this response only; it expires\nin 30 minutes and is single-use.\n\nStores: enrollmentCode, deviceId, publicId."
+            "description": "Step 03 of the end-to-end flow. Requires an admin token: a `tecnico` gets 403.\n\nGenerates the 6-digit activation code to type in the tablet. Issuing a new code revokes every previous pending code of that\ndevice. The code travels in clear text once, in this response only; it expires\nin 30 minutes and is single-use. Disabling the device invalidates it, and enabling\nit again does not bring it back: generate another.\n\nStores: enrollmentCode, deviceId, publicId."
           },
           "response": []
         }

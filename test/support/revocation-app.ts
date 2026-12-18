@@ -118,7 +118,7 @@ export interface RevocationApp {
     technicianId: string,
   ): Promise<SupportRequest>;
   /**
-   * Re-enrolamiento por el flujo real: codigo generado por un tecnico y
+   * Re-enrolamiento por el flujo real: codigo generado por un admin y
    * activacion desde la tablet. Devuelve el secreto nuevo.
    */
   reEnroll(admin: Technician, device: Device): Promise<string>;

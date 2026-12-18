@@ -18,6 +18,7 @@ import { DeviceResponseDto } from './dto/device-response.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { Device } from './entities/device.entity';
 import { DevicePresenceTimestampsService } from './presence/device-presence-timestamps.service';
+import { revokePendingEnrollments } from './pending-enrollments';
 import { DevicePresenceService } from './presence/device-presence.service';
 import { RemoteSessionsService } from '../remote-sessions/remote-sessions.service';
 import {
@@ -114,8 +115,9 @@ export class DevicesService {
    * REVOCACION y se aplica en este orden:
    *
    * 1. Transaccion: bloquea la fila del dispositivo (`FOR NO KEY UPDATE`),
-   *    escribe los cambios y cierra con `endedBy: SYSTEM` sus sesiones vivas
-   *    (sesion CLOSED + solicitud COMPLETED). O se confirma todo o nada.
+   *    escribe los cambios, invalida sus codigos de activacion pendientes y
+   *    cierra con `endedBy: SYSTEM` sus sesiones vivas (sesion CLOSED +
+   *    solicitud COMPLETED). O se confirma todo o nada.
    * 2. Commit. Desde aqui ningun handshake ni ninguna revalidacion lo da por
    *    activo, y `POST /remote-sessions` ya no puede abrirle otra sesion (espera
    *    a este lock y despues lee `isActive = false`).
@@ -129,6 +131,11 @@ export class DevicesService {
    *
    * Desactivar un dispositivo que ya estaba inactivo repite los pasos sin
    * efecto: no hay sesiones vivas que cerrar ni sockets que barrer.
+   *
+   * Reactivarlo no devuelve nada de lo anterior. Los codigos ya quedaron
+   * invalidados al desactivarlo; se vuelve a comprobar al reactivarlo por si la
+   * desactivacion se hizo por fuera del backend (SQL). La credencial vigente no
+   * se revoca al desactivar: el mismo `deviceSecret` vuelve a servir.
    */
   async update(
     id: string,
@@ -146,18 +153,25 @@ export class DevicesService {
         if (!device)
           throw new NotFoundException(`Device with id ${id} not found`);
 
+        const wasActive = device.isActive;
+
         // `merge` solo aplica los campos presentes en el DTO, igual que
         // `preload`.
         manager.merge(Device, device, updateDeviceDto);
 
         const saved = await this.save(manager, device);
 
+        const now = new Date();
+
+        if (!saved.isActive || !wasActive)
+          await revokePendingEnrollments(manager, id, now);
+
         const closedSessions = saved.isActive
           ? []
           : await this.remoteSessionsService.closeLiveSessionsWithin(
               manager,
               { deviceId: id },
-              new Date(),
+              now,
             );
 
         return { updated: saved, closed: closedSessions };

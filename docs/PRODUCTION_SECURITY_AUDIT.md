@@ -85,8 +85,14 @@ Fixing them means a major version of Jest or of the NestJS CLI, or a version of
 ## User registration
 
 `POST /auth/register` was **already closed**: it needs an `admin` token. Anonymous,
-`401`; a technician, `403`; a tablet, `401`. Nothing had to change in it.
+`401`; a technician, `403`; a tablet, `401`. Who can call it has not changed.
 
+* **No token.** The answer carried a JWT of the created account: the administrator held a
+  credential of somebody else, and what was done with it looked like done by that person.
+  Since Prompt 50 a user token only comes out of `POST /auth/login` and
+  `GET /auth/check-status`, always for its owner. Neither application used it.
+* **A repeated email** is `400` with `code: USER_EMAIL_TAKEN` (Prompt 50). It only tells
+  an `admin`, who can list the accounts anyway.
 * **Roles.** No endpoint changes the roles of an account, and they are read from
   PostgreSQL in every request: writing them in a token does nothing.
 * **The first administrator** is created from the console with `npm run bootstrap:admin`,
@@ -98,7 +104,7 @@ Fixing them means a major version of Jest or of the NestJS CLI, or a version of
 
 ## Authentication and authorization
 
-33 routes. **Five are public on purpose**: the two logins, the activation of a tablet and
+34 routes. **Five are public on purpose**: the two logins, the activation of a tablet and
 the two health checks. The rest answer `401` without a token, or with one that is
 expired, unsigned, or signed with another secret.
 
@@ -108,6 +114,7 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 | | |
 |---|---|
 | Users and devices | No route accepts both tokens, and neither opens the namespace of the other |
+| Administration | Only `admin` creates, edits, disables and enrolls devices, and creates, lists and deactivates users. A technician gets `403` |
 | An account without the technician role | Only `GET /auth/check-status` |
 | Somebody else's session | `404` to read, activate, close or ask for ICE/TURN. Also for an `admin` |
 | Somebody else's request, from a tablet | `404` |
@@ -115,6 +122,31 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 | `:id` | Always a validated UUID |
 | SQL | All parameters are bound. No client text reaches a query or an `ORDER BY` |
 | Revocation | Deactivated technicians and re-enrolled or deactivated tablets lose REST, sockets, the live session and new TURN credentials at once. Covered by the existing suites |
+
+---
+
+### Administration (Prompt 50)
+
+| Operation | Before | Now |
+|---|---|---|
+| `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` | admin, tecnico | **admin** |
+| `GET /auth/users` | did not exist | **admin** |
+| `POST /auth/register`, `PATCH /auth/users/:id` | admin | admin |
+| `GET /devices`, `GET /devices/:id`, support requests, sessions, history, signaling | admin, tecnico | admin, tecnico |
+
+* The console of WEB Prompt 39 hid the administration from technicians, but the backend
+  obeyed them. Hiding is navigation; this is the permission.
+* `test/security.db-spec.ts` reads the routes from the server and compares the ones a
+  technician is refused with a written list. A new administrative route that forgets
+  `@Auth(ValidRoles.admin)`, or one that takes something away from technicians, makes it
+  fail.
+* **Activation codes.** One issued before disabling a device worked again when it was
+  enabled within its 30 minutes. Disabling now invalidates it for good, in the same
+  transaction that revokes the device. The code is generated with the row of the device
+  locked, like the activation and the deactivation: without that, a code generated *while*
+  the device was being disabled survived, and two generated at once were both valid.
+* **The list of users** reads five columns. The hash and `tokenVersion` do not leave
+  PostgreSQL.
 
 ---
 
@@ -220,7 +252,8 @@ These are not in the code.
 | Guessing a password from many addresses at once | The limit is per address. Blocking the account would let anybody lock out an administrator. Long passwords are the defence: the minimum is 6 characters, and raising it to 12 for new accounts is recommended |
 | A technician cannot change their password | There is no such operation. If one leaks: deactivate the account and create another |
 | A user token renews without limit | It ends by deactivating the account or, for an administrator, resetting the password. A maximum session age would be a change of contract |
-| Any technician can manage and re-enroll any tablet, and see every request | It is the design: one team, all trusted. It would change with customers or groups |
+| Any technician sees every tablet and every request | It is the design: one team, all trusted. It would change with customers or groups. Managing and re-enrolling tablets is for administrators only since Prompt 50 |
+| Nothing records who created, edited or disabled a device or created an account | Only the deactivation of users is logged, with ids. An audit needs its own table |
 | An idle console keeps its socket after its token expires | It only receives notices of the queue and of presence. Any message it sends is checked again |
 | An issued TURN credential works until it expires | Limitation of coturn. [COTURN_SECURITY.md](COTURN_SECURITY.md) |
 | Limits and revocation live in memory | There is one instance. With two, they have to be shared first |

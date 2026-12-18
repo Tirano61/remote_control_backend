@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
@@ -10,6 +11,7 @@ import { ActivateDeviceDto } from './dto/activate-device.dto';
 import { DevicesService } from './devices.service';
 import { Device } from './entities/device.entity';
 import { DeviceEnrollment } from './entities/device-enrollment.entity';
+import { revokePendingEnrollments } from './pending-enrollments';
 import { DeviceCredentialsService } from './auth/device-credentials.service';
 import { RemoteSession } from '../remote-sessions/entities/remote-session.entity';
 import { RemoteSessionsService } from '../remote-sessions/remote-sessions.service';
@@ -77,24 +79,23 @@ export class DeviceEnrollmentService {
    * Genera un nuevo codigo de activacion para un dispositivo existente.
    *
    * Invalida los codigos pendientes anteriores: solo el ultimo codigo
-   * entregado al tecnico puede usarse. El codigo en texto plano se devuelve
-   * una sola vez y nunca se persiste ni se registra en logs.
+   * entregado puede usarse. El codigo en texto plano se devuelve una sola vez y
+   * nunca se persiste ni se registra en logs.
+   *
+   * La decision se toma con la fila del dispositivo bloqueada, con el mismo lock
+   * que la desactivacion y la activacion. Sin el, una generacion que hubiera
+   * leido el dispositivo habilitado guardaria su codigo DESPUES de que la
+   * desactivacion invalidara los pendientes, y ese codigo serviria al
+   * rehabilitarlo. Tambien ordena dos generaciones simultaneas: la segunda
+   * invalida el codigo de la primera.
    */
   async createEnrollmentCode(
     deviceId: string,
   ): Promise<EnrollmentCodeResponse> {
-    const device = await this.devicesService.findEntity(deviceId);
-
-    if (!device.isActive)
-      throw new BadRequestException(
-        `Device with id ${deviceId} is not active and cannot be enrolled`,
-      );
+    // Solo para no calcular un hash en vano; la que decide es la de abajo.
+    this.assertEnrollable(await this.devicesService.findEntity(deviceId));
 
     const code = this.generateCode();
-    const now = new Date();
-    const expiresAt = new Date(
-      now.getTime() + DeviceEnrollmentService.CODE_TTL_MINUTES * 60_000,
-    );
 
     // Fuera de la transaccion: bcrypt tarda y no hay que retener la conexion.
     const codeHash = await bcrypt.hash(
@@ -102,8 +103,24 @@ export class DeviceEnrollmentService {
       DeviceEnrollmentService.BCRYPT_ROUNDS,
     );
 
-    await this.dataSource.transaction(async (manager) => {
-      await this.revokePendingEnrollments(manager, device.id, now);
+    return this.dataSource.transaction(async (manager) => {
+      const device = await manager.findOne(Device, {
+        where: { id: deviceId },
+        lock: { mode: 'for_no_key_update' },
+      });
+
+      if (!device)
+        throw new NotFoundException(`Device with id ${deviceId} not found`);
+
+      this.assertEnrollable(device);
+
+      // Con el lock ya obtenido: la vigencia no se gasta esperandolo.
+      const now = new Date();
+      const expiresAt = new Date(
+        now.getTime() + DeviceEnrollmentService.CODE_TTL_MINUTES * 60_000,
+      );
+
+      await revokePendingEnrollments(manager, device.id, now);
 
       const enrollment = manager.create(DeviceEnrollment, {
         deviceId: device.id,
@@ -114,14 +131,14 @@ export class DeviceEnrollmentService {
       });
 
       await manager.save(DeviceEnrollment, enrollment);
-    });
 
-    return {
-      deviceId: device.id,
-      publicId: device.publicId,
-      enrollmentCode: code,
-      expiresAt,
-    };
+      return {
+        deviceId: device.id,
+        publicId: device.publicId,
+        enrollmentCode: code,
+        expiresAt,
+      };
+    });
   }
 
   /**
@@ -277,24 +294,9 @@ export class DeviceEnrollmentService {
       .getMany();
   }
 
-  private async revokePendingEnrollments(
-    manager: EntityManager,
-    deviceId: string,
-    now: Date,
-  ): Promise<void> {
-    await manager
-      .createQueryBuilder()
-      .update(DeviceEnrollment)
-      .set({ revokedAt: now })
-      .where('"deviceId" = :deviceId', { deviceId })
-      .andWhere('"usedAt" IS NULL')
-      .andWhere('"revokedAt" IS NULL')
-      .execute();
-  }
-
   /**
-   * Limita los intentos por codigo: al agotarlos el codigo se invalida y el
-   * tecnico debe generar uno nuevo. El limite por direccion de origen es aparte
+   * Limita los intentos por codigo: al agotarlos el codigo se invalida y hay que
+   * generar uno nuevo. El limite por direccion de origen es aparte
    * (`ENROLLMENT_RATE_LIMIT`).
    */
   private async registerFailedAttempts(
@@ -313,6 +315,14 @@ export class DeviceEnrollmentService {
         exhausted ? { failedAttempts, revokedAt: now } : { failedAttempts },
       );
     }
+  }
+
+  /** Un dispositivo deshabilitado no se enrola. */
+  private assertEnrollable(device: Device): void {
+    if (!device.isActive)
+      throw new BadRequestException(
+        `Device with id ${device.id} is not active and cannot be enrolled`,
+      );
   }
 
   private buildTechnicalInfo(
