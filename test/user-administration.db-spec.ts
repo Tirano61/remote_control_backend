@@ -499,6 +499,8 @@ describe('administracion de usuarios (PostgreSQL real)', () => {
 
       expect(response.body).toMatchObject({ email: 'ana.torres@example.com' });
       await login('ana.torres@example.com').expect(200);
+      // El login compara exactamente: asi esta documentado.
+      await login('Ana.Torres@Example.com').expect(401);
     });
 
     it.each([

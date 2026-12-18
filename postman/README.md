@@ -133,6 +133,10 @@ userPassword   its password
 
 Both start empty on purpose. Do not commit them back into this repository.
 
+It has to be an **administrator**: creating users and devices, editing a device and
+generating its activation code answer `403` to a `tecnico`. Logged in as a `tecnico`,
+the flow works from step 05 on, with a device that is already enrolled.
+
 ## 7. Log in
 
 Run `01 - Authentication / Login user`. Its test script stores `userToken`, which
@@ -163,6 +167,17 @@ publications in a burst the backend answers `429` with
 
 Folder 08 needs no token. It says whether the backend is up and whether it can
 serve requests. *Ready* answers `404` through the production proxy.
+
+---
+
+*List users* (01 - Authentication) is not part of the flow below either. It shows the
+accounts by name (`GET /auth/users`), with the filters `role`, `isActive` and `search`
+included disabled, and stores nothing. *Register user* with an email that already has
+an account answers `400` with `code: USER_EMAIL_TAKEN`.
+
+Between steps 03 and 04, *Update device* with `"isActive": false` invalidates the
+generated code for good: enabling the device again does not bring it back, and step 03
+has to be repeated.
 
 ---
 
