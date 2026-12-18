@@ -85,8 +85,12 @@ Fixing them means a major version of Jest or of the NestJS CLI, or a version of
 ## User registration
 
 `POST /auth/register` was **already closed**: it needs an `admin` token. Anonymous,
-`401`; a technician, `403`; a tablet, `401`. Nothing had to change in it.
+`401`; a technician, `403`; a tablet, `401`. Who can call it has not changed.
 
+* **No token.** The answer carried a JWT of the created account: the administrator held a
+  credential of somebody else, and what was done with it looked like done by that person.
+  Since Prompt 50 a user token only comes out of `POST /auth/login` and
+  `GET /auth/check-status`, always for its owner. Neither application used it.
 * **A repeated email** is `400` with `code: USER_EMAIL_TAKEN` (Prompt 50). It only tells
   an `admin`, who can list the accounts anyway.
 * **Roles.** No endpoint changes the roles of an account, and they are read from
@@ -249,7 +253,6 @@ These are not in the code.
 | A technician cannot change their password | There is no such operation. If one leaks: deactivate the account and create another |
 | A user token renews without limit | It ends by deactivating the account or, for an administrator, resetting the password. A maximum session age would be a change of contract |
 | Any technician sees every tablet and every request | It is the design: one team, all trusted. It would change with customers or groups. Managing and re-enrolling tablets is for administrators only since Prompt 50 |
-| The administrator receives a token of the account they create | `POST /auth/register` always answered it, and an administrator can create any account anyway. Deactivating the account ends it. Removing it would be a change of contract |
 | Nothing records who created, edited or disabled a device or created an account | Only the deactivation of users is logged, with ids. An audit needs its own table |
 | An idle console keeps its socket after its token expires | It only receives notices of the queue and of presence. Any message it sends is checked again |
 | An issued TURN credential works until it expires | Limitation of coturn. [COTURN_SECURITY.md](COTURN_SECURITY.md) |

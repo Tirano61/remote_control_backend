@@ -161,8 +161,8 @@
                   "    pm.expect(body.isActive).to.eql(true);",
                   "  });",
                   "",
-                  "  pm.test('The password is never returned', function () {",
-                  "    pm.expect(body).to.not.have.property('password');",
+                  "  pm.test('Exactly id, email, fullName, roles and isActive: no password, no token', function () {",
+                  "    pm.expect(body).to.have.all.keys('id', 'email', 'fullName', 'roles', 'isActive');",
                   "  });",
                   "",
                   "  pm.test('The created user has an id', function () {",
@@ -201,7 +201,7 @@
                 "register"
               ]
             },
-            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nAn email that already has an account answers 400 with code USER_EMAIL_TAKEN; any\nother 400 has no code. The email is stored in lower case, and that is how it logs in.\n\nThe `token` in the response belongs to the CREATED user, not to the admin who\nmade the call, so this request deliberately does not overwrite {{userToken}}.\n\nThe password in the body is a throwaway example value for local testing.\n\nThe id of the created user is stored in {{managedUserId}}, which Deactivate user\nand Reactivate user act on.",
+            "description": "Administrative user creation. Requires an admin token: a `tecnico` gets 403.\n\nAn email that already has an account answers 400 with code USER_EMAIL_TAKEN; any\nother 400 has no code. The email is stored in lower case, and that is how it logs in.\n\nThe response has exactly id, email, fullName, roles and isActive. There is no token:\nthe new user gets theirs with Login user. {{userToken}} keeps being the admin's.\n\nThe password in the body is a throwaway example value for local testing.\n\nThe id of the created user is stored in {{managedUserId}}, which Deactivate user\nand Reactivate user act on.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"tecnico@example.com\",\n  \"password\": \"Abc12345\",\n  \"fullName\": \"Ana Torres\",\n  \"roles\": [\n    \"tecnico\"\n  ]\n}",

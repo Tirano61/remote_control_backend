@@ -414,12 +414,11 @@ describe('administracion de usuarios (PostgreSQL real)', () => {
         fullName: 'Técnico de soporte',
         roles: ['tecnico'],
         isActive: true,
-        created_at: expect.any(String) as string,
-        updated_at: expect.any(String) as string,
-        token: expect.any(String) as string,
       });
       expect(created.text).not.toContain(PASSWORD);
-      expect(created.text).not.toMatch(/"password"|\$2[aby]\$|tokenVersion/);
+      expect(created.text).not.toMatch(/password|\$2[aby]\$|token|eyJ/i);
+      // La misma cuenta, con la misma forma, en el listado.
+      expect((await page('?role=tecnico')).items).toEqual([created.body]);
 
       const row = await users().findOneOrFail({
         where: { id },
@@ -537,10 +536,7 @@ describe('administracion de usuarios (PostgreSQL real)', () => {
       fullName: 'Técnico de soporte',
       roles: ['tecnico'],
     }).expect(201);
-    const { id, token: issuedAtCreation } = created.body as {
-      id: string;
-      token: string;
-    };
+    const { id } = created.body as { id: string };
     const patch = (isActive: boolean) =>
       as(request(rc.http).patch(`/auth/users/${id}`), admin.token)
         .send({ isActive })
@@ -556,13 +552,13 @@ describe('administracion de usuarios (PostgreSQL real)', () => {
     await patch(false);
 
     expect(await socket.disconnected).toBe('io server disconnect');
-    for (const old of [token, issuedAtCreation]) await check(old).expect(401);
+    await check(token).expect(401);
     await login('tecnico@example.com').expect(401);
     expect(await names('?isActive=false')).toEqual(['Técnico de soporte']);
 
     await patch(true);
 
-    for (const old of [token, issuedAtCreation]) await check(old).expect(401);
+    await check(token).expect(401);
     expect(await rc.connectTechnician(token).outcome).toMatchObject({
       connected: false,
     });

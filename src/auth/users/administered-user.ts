@@ -3,7 +3,7 @@ import { ValidRoles } from '../interfaces/valid-roles';
 
 /**
  * Representacion de una cuenta en las respuestas administrativas
- * (`GET /auth/users`, `PATCH /auth/users/:id`).
+ * (`POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`).
  *
  * Sin `password`, sin `tokenVersion` y sin token: el administrador no recibe
  * ninguna credencial de las cuentas que administra.

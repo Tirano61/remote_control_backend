@@ -13,6 +13,10 @@ import { LoginUserDto } from './dto/login_user.dto';
 import { JWTPayloadInterface } from './interfaces/jwt-payload.interface';
 import { JwtService } from '@nestjs/jwt';
 import { UserEmailTakenException } from './user-email-taken.exception';
+import {
+  AdministeredUserResponse,
+  toAdministeredUser,
+} from './users/administered-user';
 
 @Injectable()
 export class AuthService {
@@ -25,7 +29,14 @@ export class AuthService {
     private readonly jwtService: JwtService,
   ) {}
 
-  async createUser(createUserDto: CreateUserDto) {
+  /**
+   * Alta administrativa. No devuelve ningun token: quien llama es el
+   * administrador, y recibiria una credencial ajena. La cuenta nueva obtiene el
+   * suyo en `POST /auth/login`, con su contrasena.
+   */
+  async createUser(
+    createUserDto: CreateUserDto,
+  ): Promise<AdministeredUserResponse> {
     try {
       const { password, roles, ...userData } = createUserDto;
       const user = this.userRepository.create({
@@ -38,10 +49,7 @@ export class AuthService {
 
       await this.userRepository.save(user);
 
-      return {
-        ...this.toPublicUser(user),
-        token: this.signFor(user),
-      };
+      return toAdministeredUser(user);
     } catch (error) {
       this.handleDBError(error as { code?: string });
     }
@@ -142,8 +150,9 @@ export class AuthService {
   }
 
   /**
-   * Representación del usuario en las respuestas de `/auth`: sin el hash de la
-   * contraseña ni la generación de sus tokens.
+   * Representación del propio usuario en `POST /auth/login` y
+   * `GET /auth/check-status`: sin el hash de la contraseña ni la generación de
+   * sus tokens.
    */
   private toPublicUser(user: User) {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars

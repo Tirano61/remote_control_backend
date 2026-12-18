@@ -335,24 +335,23 @@ Response 201:
 
 ```json
 {
+  "id": "550e8400-e29b-41d4-a716-446655440000",
   "email": "tecnico@example.com",
   "fullName": "Ana Torres",
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "isActive": true,
   "roles": ["tecnico"],
-  "created_at": "2026-03-11T09:14:02.000Z",
-  "updated_at": "2026-03-11T09:14:02.000Z",
-  "token": "<user jwt>"
+  "isActive": true
 }
 ```
 
-`password` is never returned.
+Exactly those five fields: the same object as an item of `GET /auth/users` and the
+answer of `PATCH /auth/users/:id`.
 
-The `token` in this response belongs to the **created** user, not to the admin
-who made the call. The admin's own session is unaffected and the web app must
-keep using its own token. It is a working credential of somebody else: a client must
-not store, show or log it. The new user does not need it; they log in with their
-password.
+There is **no token**, and no `password`. Creating an account does not sign anybody
+in: the new user gets their token from `POST /auth/login`, with their email and
+password, and the session of the admin who made the call is unaffected.
+
+**Changed in Backend Prompt 50.** This response used to carry `token` — a working JWT
+of the created account, in the hands of the admin — `created_at` and `updated_at`.
 
 Errors:
 

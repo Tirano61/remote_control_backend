@@ -158,7 +158,7 @@ describe('AuthController (HTTP)', () => {
       expect(userRepository.save).not.toHaveBeenCalled();
     });
 
-    it('permite al admin crear un usuario y nunca devuelve el password', async () => {
+    it('permite al admin crear un usuario y devuelve solo sus cinco campos, sin token', async () => {
       const response = await request(server)
         .post('/auth/register')
         .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
@@ -171,12 +171,15 @@ describe('AuthController (HTTP)', () => {
       expect(created.password).not.toBe(PASSWORD);
       expect(bcrypt.compareSync(PASSWORD, created.password!)).toBe(true);
 
-      expect(response.body).not.toHaveProperty('password');
-      expect(response.body).toMatchObject({
+      expect(response.body).toEqual({
+        id: expect.any(String) as string,
         email: 'nuevo@acme.com',
         fullName: 'Nuevo Usuario',
-        token: 'signed-jwt',
+        roles: [ValidRoles.user],
+        isActive: true,
       });
+      // Crear una cuenta no es entrar con ella: ni siquiera se firma.
+      expect(jwtService.sign).not.toHaveBeenCalled();
     });
 
     it('crea el usuario con los roles indicados por el admin', async () => {
