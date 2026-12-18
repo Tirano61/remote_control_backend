@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -13,6 +12,7 @@ import { hashPassword, verifyPassword } from './password';
 import { LoginUserDto } from './dto/login_user.dto';
 import { JWTPayloadInterface } from './interfaces/jwt-payload.interface';
 import { JwtService } from '@nestjs/jwt';
+import { UserEmailTakenException } from './user-email-taken.exception';
 
 @Injectable()
 export class AuthService {
@@ -43,7 +43,7 @@ export class AuthService {
         token: this.signFor(user),
       };
     } catch (error) {
-      this.handleDBError(error as { code?: string; detail?: string });
+      this.handleDBError(error as { code?: string });
     }
   }
 
@@ -152,8 +152,9 @@ export class AuthService {
     return publicUser;
   }
 
-  private handleDBError(error: { code?: string; detail?: string }): never {
-    if (error.code === '23505') throw new BadRequestException(error.detail);
+  private handleDBError(error: { code?: string }): never {
+    // `email` es la unica restriccion de unicidad de la tabla.
+    if (error.code === '23505') throw new UserEmailTakenException();
 
     this.logger.error(error);
 

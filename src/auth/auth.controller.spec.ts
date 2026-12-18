@@ -18,6 +18,7 @@ import { AuthController, LOGIN_RATE_LIMIT } from './auth.controller';
 import { AuthService } from './auth.service';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
+import { USER_EMAIL_TAKEN } from './user-email-taken.exception';
 
 /**
  * Contrato HTTP del modulo auth.
@@ -190,6 +191,22 @@ describe('AuthController (HTTP)', () => {
       );
       const created = response.body as Partial<User>;
       expect(created.roles).toContain(ValidRoles.tecnico);
+    });
+
+    it('email repetido: 400 con un codigo estable y sin el detalle de PostgreSQL', async () => {
+      userRepository.save.mockRejectedValueOnce({
+        code: '23505',
+        detail: 'Key (email)=(ana@acme.com) already exists.',
+      });
+
+      const response = await request(server)
+        .post('/auth/register')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+        .send({ email: 'ana@acme.com', password: PASSWORD, fullName: 'Ana' })
+        .expect(400);
+
+      expect(response.body).toMatchObject({ code: USER_EMAIL_TAKEN });
+      expect(response.text).not.toContain('Key (');
     });
 
     it('elimina roles duplicados', async () => {
