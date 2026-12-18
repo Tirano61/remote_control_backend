@@ -4,9 +4,10 @@ import { IdentityRevocationModule } from '../../revocation/identity-revocation.m
 import { AuthModule } from '../auth.module';
 import { UserAdministrationController } from './user-administration.controller';
 import { UserAdministrationService } from './user-administration.service';
+import { UserListService } from './user-list.service';
 
 /**
- * Desactivacion y reactivacion administrativa de usuarios.
+ * Listado, desactivacion y reactivacion administrativa de usuarios.
  *
  * Modulo aparte de `AuthModule` a proposito: necesita cerrar sesiones remotas
  * (`RemoteSessionsModule`), y `RemoteSessionsModule` ya importa `AuthModule`
@@ -14,7 +15,7 @@ import { UserAdministrationService } from './user-administration.service';
  */
 @Module({
   controllers: [UserAdministrationController],
-  providers: [UserAdministrationService],
+  providers: [UserAdministrationService, UserListService],
   imports: [
     // `@Auth()`, la entidad `User` y la estrategia JWT.
     AuthModule,

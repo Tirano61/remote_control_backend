@@ -14,25 +14,15 @@ import {
 } from '../../revocation/identity-revocation.service';
 import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
+import {
+  AdministeredUserResponse,
+  toAdministeredUser,
+} from './administered-user';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
   UserRevocationIncompleteException,
   UserSelfDeactivationException,
 } from './user-administration.errors';
-
-/**
- * Representacion de la cuenta en la respuesta administrativa.
- *
- * Sin `password`, sin `tokenVersion` y sin token: el administrador no recibe
- * ninguna credencial de la cuenta que administra.
- */
-export interface AdministeredUserResponse {
-  id: string;
-  email: string;
-  fullName: string;
-  roles: ValidRoles[];
-  isActive: boolean;
-}
 
 /** Lo que la transaccion deja decidido para despues del commit. */
 interface UpdateOutcome {
@@ -156,7 +146,7 @@ export class UserAdministrationService {
         `User ${id} is already active; nothing to do (requested by admin ${actor.id})`,
       );
 
-      return this.toResponse(outcome.user);
+      return toAdministeredUser(outcome.user);
     }
 
     // Primero el aviso de cierre (aun llega a los dos extremos), despues la
@@ -182,7 +172,7 @@ export class UserAdministrationService {
 
     if (failures > 0) throw new UserRevocationIncompleteException();
 
-    return this.toResponse(outcome.user);
+    return toAdministeredUser(outcome.user);
   }
 
   /**
@@ -256,15 +246,5 @@ export class UserAdministrationService {
     if (!outcome.changed) return 'was already inactive; deactivation repeated';
 
     return isActive ? 'reactivated' : 'deactivated';
-  }
-
-  private toResponse(user: User): AdministeredUserResponse {
-    return {
-      id: user.id,
-      email: user.email,
-      fullName: user.fullName,
-      roles: user.roles,
-      isActive: user.isActive,
-    };
   }
 }

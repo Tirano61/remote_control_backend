@@ -14,6 +14,7 @@ import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
 import { UserAdministrationController } from './user-administration.controller';
 import { UserAdministrationService } from './user-administration.service';
+import { UserListService } from './user-list.service';
 
 /**
  * Contrato HTTP de `PATCH /auth/users/:id`: quien puede llamarlo y que body
@@ -65,11 +66,15 @@ describe('UserAdministrationController (HTTP)', () => {
   let app: INestApplication;
   let server: Server;
   const update = jest.fn();
+  const findUsers = jest.fn();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [UserAdministrationController],
-      providers: [{ provide: UserAdministrationService, useValue: { update } }],
+      providers: [
+        { provide: UserAdministrationService, useValue: { update } },
+        { provide: UserListService, useValue: { findUsers } },
+      ],
     })
       .overrideGuard(AuthGuard())
       .useClass(FakeUserAuthGuard)
@@ -85,6 +90,8 @@ describe('UserAdministrationController (HTTP)', () => {
   });
 
   beforeEach(() => {
+    findUsers.mockReset();
+    findUsers.mockResolvedValue({ items: [] });
     update.mockReset();
     update.mockImplementation((id: string, dto: { isActive: boolean }) =>
       Promise.resolve({ id, isActive: dto.isActive }),
@@ -102,6 +109,46 @@ describe('UserAdministrationController (HTTP)', () => {
 
     return call.send(body as object);
   };
+
+  describe('GET /auth/users', () => {
+    const list = (token: string | null, query = '') => {
+      const call = request(server).get(`/auth/users${query}`);
+
+      return token ? call.set('Authorization', `Bearer ${token}`) : call;
+    };
+
+    it('solo un admin', async () => {
+      await list(null).expect(401);
+      for (const token of ['tecnico-token', 'user-token', 'sales-token'])
+        await list(token).expect(403);
+
+      expect(findUsers).not.toHaveBeenCalled();
+      await list('admin-token').expect(200, { items: [] });
+      expect(findUsers).toHaveBeenCalledWith({});
+    });
+
+    it('el servicio recibe los filtros ya convertidos', async () => {
+      await list(
+        'admin-token',
+        '?page=2&limit=50&role=tecnico&isActive=false&search=%20Ana%20',
+      ).expect(200);
+
+      expect(findUsers).toHaveBeenCalledWith({
+        page: 2,
+        limit: 50,
+        role: ValidRoles.tecnico,
+        isActive: false,
+        search: 'Ana',
+      });
+    });
+
+    it('un parametro que no existe o no vale es 400, no se ignora', async () => {
+      for (const query of ['?sort=email', '?isActive=0', '?limit=1000'])
+        await list('admin-token', query).expect(400);
+
+      expect(findUsers).not.toHaveBeenCalled();
+    });
+  });
 
   it('sin token responde 401', async () => {
     await patch(technician.id, null, { isActive: false }).expect(401);
