@@ -169,6 +169,29 @@ describe('Seguridad de la API (PostgreSQL real)', () => {
         .expect(401);
     });
 
+    it('administrar es solo de admin: lo demas, tambien de un tecnico', async () => {
+      const forbidden = async (token: string) => {
+        const refused: string[] = [];
+
+        for (const route of protectedRoutes())
+          if ((await statusOf(route, token)).endsWith('-> 403'))
+            refused.push(nameOf(route));
+
+        return refused.sort();
+      };
+
+      // Si aparece una ruta nueva aqui, o falta una, es una decision.
+      expect(await forbidden(technician.token)).toEqual([
+        'get /auth/users',
+        'patch /auth/users/:id',
+        'patch /devices/:id',
+        'post /auth/register',
+        'post /devices',
+        'post /devices/:id/enrollment',
+      ]);
+      expect(await forbidden(admin.token)).toEqual([]);
+    });
+
     it('una cuenta sin rol de tecnico solo puede comprobar su sesion', async () => {
       const user = await rc.seedTechnician([ValidRoles.user, ValidRoles.sales]);
       const allowed: string[] = [];

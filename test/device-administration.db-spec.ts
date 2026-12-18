@@ -64,15 +64,15 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
 
   /** Un dispositivo nuevo por la API, sin codigos ni credencial. */
   const newDevice = async (): Promise<Device> => {
-    const { body } = await create(admin.token).expect(201);
+    const response = await create(admin.token).expect(201);
 
-    return body as Device;
+    return response.body as Device;
   };
 
   const issue = async (id: string): Promise<string> => {
-    const { body } = await generate(admin.token, id).expect(201);
+    const response = await generate(admin.token, id).expect(201);
 
-    return (body as IssuedCode).enrollmentCode;
+    return (response.body as IssuedCode).enrollmentCode;
   };
 
   const setActive = (id: string, isActive: boolean) =>
@@ -161,8 +161,8 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
       ]);
 
       for (const { token } of [admin, both]) {
-        const { body } = await create(token, { name: 'Nueva' }).expect(201);
-        const { id } = body as Device;
+        const created = await create(token, { name: 'Nueva' }).expect(201);
+        const { id } = created.body as Device;
 
         await patch(token, id, { name: 'Editada' }).expect(200);
         await generate(token, id).expect(201);
@@ -242,10 +242,10 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
       const tabletApi = (pending: request.Test) => as(pending, tablet.token);
       const userApi = (pending: request.Test) => as(pending, technician.token);
 
-      const { body: created } = await tabletApi(
+      const created = await tabletApi(
         request(rc.http).post('/support-requests'),
       ).expect(201);
-      const { id: requestId } = created as { id: string };
+      const { id: requestId } = created.body as { id: string };
 
       await userApi(
         request(rc.http).get('/support-requests?status=WAITING'),
@@ -305,8 +305,8 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
       await activate(device, old).expect(401);
 
       const fresh = await issue(device.id);
-      const { body } = await activate(device, fresh).expect(200);
-      const { deviceSecret } = body as { deviceSecret: string };
+      const activated = await activate(device, fresh).expect(200);
+      const { deviceSecret } = activated.body as { deviceSecret: string };
 
       expect(await loginStatus(device.id, deviceSecret)).toBe(200);
       await activate(device, old).expect(401);
@@ -420,7 +420,7 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
       // Falla lo ULTIMO de la transaccion: completar la solicitud.
       const drop = `DROP TRIGGER IF EXISTS rc_fail ON "${rc.schema}"."support_requests";
         DROP FUNCTION IF EXISTS "${rc.schema}".rc_fail();`;
-      restorers.push(() => rc.dataSource.query(drop) as Promise<void>);
+      restorers.push(() => rc.dataSource.query(drop));
       await rc.dataSource.query(`
         CREATE FUNCTION "${rc.schema}".rc_fail() RETURNS trigger AS $$
         BEGIN RAISE EXCEPTION 'fallo provocado'; END $$ LANGUAGE plpgsql;
@@ -653,7 +653,8 @@ describe('administracion de dispositivos (PostgreSQL real)', () => {
         await setActive(device.id, true);
       }
 
-      for (const code of new Set(codes)) await activate(device, code).expect(401);
+      for (const code of new Set(codes))
+        await activate(device, code).expect(401);
 
       // Cada fila termino de una sola manera.
       for (const row of await enrollments(device.id))
