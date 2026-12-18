@@ -16,7 +16,7 @@ import { Device } from './device.entity';
  * distintos: un mismo `Device` puede necesitar enrolarse varias veces a lo
  * largo de su vida util, por lo que puede tener varios enrolamientos.
  *
- * El codigo en texto plano solo existe en la respuesta que recibe el tecnico:
+ * El codigo en texto plano solo existe en la respuesta que lo genera:
  * en la base de datos se guarda unicamente su hash.
  */
 @Entity('device_enrollments')
@@ -48,8 +48,9 @@ export class DeviceEnrollment {
   usedAt: Date | null;
 
   /**
-   * Momento en que el codigo fue invalidado sin usarse: porque el tecnico
-   * genero uno nuevo o porque se agotaron los intentos fallidos.
+   * Momento en que el codigo fue invalidado sin usarse: porque se genero uno
+   * nuevo, porque se agotaron los intentos fallidos o porque el dispositivo se
+   * deshabilito. Es definitivo: rehabilitar el dispositivo no lo borra.
    */
   @Column({ type: 'timestamp', nullable: true })
   revokedAt: Date | null;
