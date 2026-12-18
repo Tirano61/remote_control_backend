@@ -1,4 +1,8 @@
-import { UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { RemoteSessionsService } from '../remote-sessions/remote-sessions.service';
@@ -37,9 +41,11 @@ describe('DeviceEnrollmentService (revocacion de la credencial anterior)', () =>
   let announceSystemClosures: jest.Mock;
   let transaction: jest.Mock;
   let calls: string[];
+  let findEntity: jest.Mock;
 
   beforeEach(async () => {
     calls = [];
+    findEntity = jest.fn();
     revoke = jest.fn(() => calls.push('revoke'));
     announceSystemClosures = jest.fn(() => calls.push('announce'));
     transaction = jest.fn();
@@ -48,7 +54,7 @@ describe('DeviceEnrollmentService (revocacion de la credencial anterior)', () =>
       providers: [
         DeviceEnrollmentService,
         { provide: DataSource, useValue: { transaction } },
-        { provide: DevicesService, useValue: {} },
+        { provide: DevicesService, useValue: { findEntity } },
         { provide: DeviceCredentialsService, useValue: {} },
         {
           provide: RemoteSessionsService,
@@ -113,5 +119,57 @@ describe('DeviceEnrollmentService (revocacion de la credencial anterior)', () =>
     ).rejects.toThrow('connection terminated');
 
     expect(revoke).not.toHaveBeenCalled();
+  });
+
+  describe('generar un codigo', () => {
+    const device = { id: DEVICE_ID, publicId: '384-729-142', isActive: true };
+
+    /** Lo que ve la lectura con lock, que puede no ser lo que vio la primera. */
+    const lockedRowIs = (row: object | null) => {
+      const findOne = jest.fn().mockResolvedValue(row);
+      const save = jest.fn();
+
+      findEntity.mockResolvedValue(device);
+      transaction.mockImplementation(
+        (work: (manager: object) => Promise<unknown>) =>
+          // Sin `createQueryBuilder`: si intentara invalidar o guardar algo,
+          // fallaria con otro error.
+          work({ findOne, save }),
+      );
+
+      return { findOne, save };
+    };
+
+    it('decide con la fila bloqueada: deshabilitado entre tanto, 400 y no guarda nada', async () => {
+      const { findOne, save } = lockedRowIs({ ...device, isActive: false });
+
+      await expect(
+        deviceEnrollmentService.createEnrollmentCode(DEVICE_ID),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(findOne).toHaveBeenCalledWith(expect.anything(), {
+        where: { id: DEVICE_ID },
+        lock: { mode: 'for_no_key_update' },
+      });
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('borrado entre tanto: 404', async () => {
+      lockedRowIs(null);
+
+      await expect(
+        deviceEnrollmentService.createEnrollmentCode(DEVICE_ID),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('ya deshabilitado: ni siquiera abre la transaccion', async () => {
+      findEntity.mockResolvedValue({ ...device, isActive: false });
+
+      await expect(
+        deviceEnrollmentService.createEnrollmentCode(DEVICE_ID),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(transaction).not.toHaveBeenCalled();
+    });
   });
 });

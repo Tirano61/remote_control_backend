@@ -20,7 +20,12 @@ export interface ParkedTransactions {
  */
 export const parkTransactions = async (
   rc: RevocationApp,
-  table: 'devices' | 'device_credentials' | 'users' | 'remote_sessions',
+  table:
+    | 'devices'
+    | 'device_credentials'
+    | 'device_enrollments'
+    | 'users'
+    | 'remote_sessions',
   column: string,
 ): Promise<ParkedTransactions> => {
   const key = randomInt(1, 2 ** 31 - 1);

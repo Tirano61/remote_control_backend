@@ -89,7 +89,24 @@ that already exists. An `admin` can deactivate and reactivate an account through
 `PATCH /auth/users/:id`; deactivating it revokes its access immediately.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
-user holds **at least one** of those roles.
+user holds **at least one** of those roles. One documented as `role: admin` refuses a
+`tecnico` with `403`, before looking at the body or at whether the resource exists.
+
+| User JWT | `admin` | `tecnico` | `sales`, `user` |
+|---|---|---|---|
+| `GET /auth/check-status` | yes | yes | yes |
+| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id` | yes | 403 | 403 |
+| `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` | yes | 403 | 403 |
+| `GET /devices`, `GET /devices/:id` | yes | yes | 403 |
+| Support requests, remote sessions, history, ice-config (Web) | yes | yes | 403 |
+
+A Device JWT gets `401` in all of them.
+
+**Changed in Backend Prompt 50.** Creating, editing (enabling and disabling included)
+and enrolling devices used to accept `tecnico`; now they are `admin` only. Nothing
+else changed for a `tecnico`: they read every device and assist exactly as before. A
+client that offered those operations to technicians has to stop offering them, and
+treat the `403` as what it is: the session is still valid.
 
 Holding `admin` does **not** bypass ownership rules. Where an endpoint is
 ownership-scoped (remote sessions, for example), an `admin` still has to be the
@@ -111,7 +128,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
   `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs;
 * the same applies to query strings: an undocumented query parameter makes a
   request with a query DTO (`GET /support-requests`,
-  `GET /remote-sessions/history`) fail with `400`.
+  `GET /remote-sessions/history`, `GET /auth/users`) fail with `400`.
 
 ### Common errors
 
@@ -148,6 +165,7 @@ AUTH_RATE_LIMITED            429     POST /auth/login
                                      POST /device-auth/login
                                      POST /device-enrollment/activate
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
+USER_EMAIL_TAKEN             400     POST /auth/register
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
@@ -161,6 +179,7 @@ ICE_CONFIG_RATE_LIMITED      429     GET /remote-sessions/:id/ice-config
 These are the only application error codes the REST API emits today. Every
 other error response has no `code` field. `AUTH_RATE_LIMITED` is explained in
 [Public endpoints and attempts](#public-endpoints-and-attempts);
+`USER_EMAIL_TAKEN` in [POST /auth/register](#post-authregister);
 `USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
 [PATCH /auth/users/:id](#patch-authusersid);
@@ -266,7 +285,7 @@ Technician/user identity. Never used by the tablet.
 ## POST /auth/register
 
 ```text
-CLIENT: administrative
+CLIENT: administrative (remote_control_web, admin only)
 ```
 
 Authentication:
@@ -292,7 +311,7 @@ Request:
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `email` | string | yes | valid email |
+| `email` | string | yes | valid email, without spaces around it. Stored, and returned, in lower case |
 | `password` | string | yes | 6–50 chars, must contain an uppercase letter, a lowercase letter, and a digit or symbol |
 | `fullName` | string | yes | min length 1 |
 | `roles` | string[] | no | non-empty array; every element must be a `ValidRoles` value (`admin`, `tecnico`, `sales`, `user`) |
@@ -316,31 +335,43 @@ Response 201:
 
 ```json
 {
+  "id": "550e8400-e29b-41d4-a716-446655440000",
   "email": "tecnico@example.com",
   "fullName": "Ana Torres",
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "isActive": true,
   "roles": ["tecnico"],
-  "created_at": "2026-03-11T09:14:02.000Z",
-  "updated_at": "2026-03-11T09:14:02.000Z",
-  "token": "<user jwt>"
+  "isActive": true
 }
 ```
 
-`password` is never returned.
+Exactly those five fields: the same object as an item of `GET /auth/users` and the
+answer of `PATCH /auth/users/:id`.
 
-The `token` in this response belongs to the **created** user, not to the admin
-who made the call. The admin's own session is unaffected and the web app must
-keep using its own token.
+There is **no token**, and no `password`. Creating an account does not sign anybody
+in: the new user gets their token from `POST /auth/login`, with their email and
+password, and the session of the admin who made the call is unaffected.
+
+**Changed in Backend Prompt 50.** This response used to carry `token` — a working JWT
+of the created account, in the hands of the admin — `created_at` and `updated_at`.
 
 Errors:
 
 ```text
-400 — Validation failed (unknown role included), or the email is already
-      registered.
+400 — code USER_EMAIL_TAKEN: there is already an account with that email, active
+      or not, whatever its upper and lower case. Nothing is written.
+400 — without a code: validation failed (unknown role included). The `message`
+      array says which rules, in English; it is not part of the contract.
 401 — Token missing, invalid or expired; user no longer exists; user is inactive.
 403 — Authenticated, but the user does not hold the admin role.
 500 — Unexpected error.
+```
+
+```json
+{
+  "statusCode": 400,
+  "code": "USER_EMAIL_TAKEN",
+  "message": "There is already an account with that email",
+  "error": "Bad Request"
+}
 ```
 
 Notes:
@@ -363,8 +394,10 @@ That command is for development. The production database has its own,
 with the role `admin`, only if there is none) and a password of 10 to 50
 characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
 
-Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
-the roles of an existing account, or deleting it, is not exposed through the API.
+Listing the accounts is `GET /auth/users`; deactivating and reactivating one is
+`PATCH /auth/users/:id`. Changing the roles, email, name or password of an existing
+account, or deleting it, is not exposed through the API: a wrong email or role is
+corrected by deactivating the account and creating another, with another email.
 
 ## POST /auth/login
 
@@ -423,6 +456,9 @@ Notes:
 An inactive user cannot log in. Wrong password and unknown email answer the
 same `401`, and take the same time.
 
+`email` is compared exactly, and it is stored in lower case: written with upper case
+it answers `401`. Clients should send it in lower case.
+
 After an `admin` reactivates an account, logging in again is the only way back:
 tokens issued before the deactivation stay invalid.
 
@@ -473,6 +509,88 @@ replace the stored token with it.
 A token issued before a deactivation cannot be renewed here, neither while the
 account is inactive nor after it is reactivated: the web app must send the user
 back to the login screen on `401`.
+
+## GET /auth/users
+
+```text
+CLIENT: remote_control_web, admin only
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+The registered accounts, filtered, sorted and paginated by PostgreSQL. Active and
+inactive ones, the caller included.
+
+Query params (all optional, combined with AND):
+
+| Param | Type | Default | Constraints |
+|---|---|---|---|
+| `page` | integer | `1` | 1–10000 |
+| `limit` | integer | `20` | 1–100 |
+| `role` | string | — | `admin`, `tecnico`, `sales` or `user`: accounts holding that role, alone or with others |
+| `isActive` | boolean | — | exactly `true` or `false`. Omitted: both |
+| `search` | string | — | 1–100 characters, after trimming. Part of `fullName` **or** of `email` |
+
+`search` ignores case and accents: `jose` finds *José*. `%` and `_` are ordinary
+characters. To not filter, omit the parameter: an empty one is `400`.
+
+Examples:
+
+```text
+GET /auth/users
+GET /auth/users?role=tecnico&isActive=true
+GET /auth/users?search=torres&page=2&limit=50
+```
+
+Response 200:
+
+```json
+{
+  "items": [
+    {
+      "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "email": "tecnico@example.com",
+      "fullName": "Técnico de soporte",
+      "roles": ["tecnico"],
+      "isActive": true
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+Each item has exactly those five fields, the same object `PATCH /auth/users/:id`
+returns. `page`, `limit`, `total` and `totalPages` mean the same as in
+[GET /remote-sessions/history](#get-remote-sessionshistory): `total` counts the
+accounts matching the filters, and `totalPages` is `0` when there are none. A page
+beyond the last one is `200` with `items: []` and the real `total`.
+
+Errors:
+
+```text
+400 — Invalid query: page or limit not an integer or out of range; unknown role;
+      isActive other than true/false; search empty, too long or with a null
+      character; a repeated or undocumented parameter.
+401 — Not authenticated. A Device JWT is never accepted here.
+403 — Authenticated without the admin role.
+```
+
+Notes:
+Order: `fullName` ascending, ignoring case and accents, then `id`. The second key
+keeps two people with the same name in the same order on every request. The client
+cannot change the order.
+
+The page and the `total` of one response come from the same database snapshot. Between
+two requests accounts can be created, so a later page can shift.
+
+Never returned, and not even read from the database: the password or its hash, and
+`tokenVersion`. There are no tokens, dates or internal data either. There is no
+endpoint for a single account: the one `PATCH` returns is the updated item.
 
 ## PATCH /auth/users/:id
 
@@ -611,19 +729,19 @@ and of the closed sessions (no emails, tokens or passwords).
 
 # Devices administration — Web
 
-Administrative device management. Protected as a whole with
-`@Auth(ValidRoles.admin, ValidRoles.tecnico)`.
+Reading devices is for `admin` and `tecnico`. Managing them — creating, editing,
+enabling, disabling and enrolling — is for `admin` only.
 
 The tablet never calls these routes.
 
 ## POST /devices
 
 ```text
-CLIENT: remote_control_web
+CLIENT: remote_control_web, admin only
 ```
 
 Authentication:
-User JWT — roles: `admin`, `tecnico`.
+User JWT — role: `admin`.
 
 Description:
 Registers a device. The backend generates `id` (UUID) and `publicId`
@@ -678,7 +796,7 @@ Errors:
 ```text
 400 — Validation failed, or a unique constraint was violated.
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
+403 — Authenticated without the admin role.
 500 — A unique publicId could not be generated after several attempts.
 ```
 
@@ -921,7 +1039,7 @@ How to read it:
   re-enrollment (the last values stay visible; a re-enrolled device updates them
   with its new token).
 * The top-level `appVersion` is a **different** field: the version declared at
-  activation (`POST /device-enrollment/activate`) or edited by a technician.
+  activation (`POST /device-enrollment/activate`) or edited by an admin.
   Diagnostics never change it. For "which version is installed now", use
   `diagnostics.appVersion` when it is not `null`.
 * It is read-only for the API: `POST /devices` and `PATCH /devices/:id` reject
@@ -993,11 +1111,11 @@ Errors:
 ## PATCH /devices/:id
 
 ```text
-CLIENT: remote_control_web
+CLIENT: remote_control_web, admin only
 ```
 
 Authentication:
-User JWT — roles: `admin`, `tecnico`.
+User JWT — role: `admin`.
 
 Description:
 Updates the administrative fields of a device. Only the properties present in
@@ -1040,20 +1158,22 @@ Errors:
 ```text
 400 — Validation failed, id is not a valid UUID, or a unique constraint was violated.
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
+403 — Authenticated without the admin role.
 404 — Device not found.
 500 — The database failed. Nothing was applied: the device keeps its previous
-      state, no session was closed and no connection was cut. Retrying is safe.
+      state, no session was closed, no activation code was invalidated and no
+      connection was cut. Retrying is safe.
 ```
 
 Notes:
 Setting `isActive: false` is a **revocation** of the device. When the request
 answers `200` the revocation is complete:
 
-1. In ONE transaction the device row is updated and every live remote session
-   of the device (`CONNECTING` or `ACTIVE`) is closed with
-   `endedBy: "SYSTEM"`; its support request becomes `COMPLETED`. Either all of
-   that commits or nothing does. Historical `CLOSED` sessions are not touched.
+1. In ONE transaction the device row is updated, every pending activation code
+   of the device is invalidated **for good**, and every live remote session of
+   the device (`CONNECTING` or `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its
+   support request becomes `COMPLETED`. Either all of that commits or nothing
+   does. Historical `CLOSED` sessions are not touched.
 2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted
    to both sides of each closed session, and then every open Socket.IO
    connection of the device is **force-closed**, so it also becomes
@@ -1068,6 +1188,11 @@ Authorization is not left to expire with the Device JWT. A deactivated device
 also stops passing `@DeviceAuth()`, so all its REST calls start failing with
 `401`. Its credential is **not** revoked: setting `isActive: true` again lets
 the same `deviceSecret` log in, but nothing of the previous sessions comes back.
+A credential a re-enrollment revoked stays revoked.
+
+Activation codes do not come back either: one issued before the deactivation answers
+`401` even if the device is enabled again before it expires. To enroll the device,
+generate another. (Until Backend Prompt 50 such a code worked again.)
 
 Repeating `isActive: false` on an inactive device is harmless: no session is
 closed and nothing is emitted. A body without `isActive: false` (renaming the
@@ -1077,16 +1202,16 @@ inactive, in which case it is handled as above with nothing left to close.
 ## POST /devices/:id/enrollment
 
 ```text
-CLIENT: remote_control_web
+CLIENT: remote_control_web, admin only
 ```
 
 Authentication:
-User JWT — roles: `admin`, `tecnico`.
+User JWT — role: `admin`.
 
 Description:
-Generates the 6-digit activation code that the technician reads out to the user
-of the tablet. Issuing a new code **revokes every previous pending code** of
-that device.
+Generates the 6-digit activation code to type in the tablet, next to its
+`publicId`. Issuing a new code **revokes every previous pending code** of that
+device, so at most one is valid at any moment.
 
 Path params:
 
@@ -1111,9 +1236,10 @@ Response 201:
 Errors:
 
 ```text
-400 — id is not a valid UUID, or the device is not active and cannot be enrolled.
+400 — id is not a valid UUID, or the device is not active and cannot be enrolled
+      (also if it is deactivated while this request is being processed).
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
+403 — Authenticated without the admin role.
 404 — Device not found.
 ```
 
@@ -1123,7 +1249,13 @@ backend stores a bcrypt hash of it. It cannot be read again; a lost code means
 generating a new one.
 
 The code expires 30 minutes after it is issued, is single-use, and is
-invalidated after 5 failed activation attempts against it.
+invalidated after 5 failed activation attempts against it. Deactivating the device
+also invalidates it, for good: see [PATCH /devices/:id](#patch-devicesid).
+
+Generating, activating and deactivating the same device never overlap: each one waits
+for the other and then sees its result. A code issued just before a deactivation is
+invalidated by it, and a tablet that activates just before is left enrolled and
+deactivated.
 
 ---
 
@@ -1198,8 +1330,8 @@ in secure storage; if it is lost the device has to be enrolled again. The
 backend keeps only a hash of it and never returns it again.
 
 `401` is deliberately undifferentiated: unknown `publicId`, inactive device,
-wrong code, expired code and already-used code all answer identically, so
-guessing cannot be used to probe the system.
+wrong code, expired code, invalidated code and already-used code all answer
+identically, so guessing cannot be used to probe the system.
 
 A successful activation on a device that already had a credential is a
 **re-enrollment**, and therefore a revocation of the previous credential:
@@ -3009,11 +3141,12 @@ user
 ### Device enrollment
 
 ```text
-1. POST   /devices                        (User JWT, admin|tecnico)
+1. POST   /devices                        (User JWT, admin)
           -> device with id + publicId, no credential yet
 
-2. POST   /devices/:id/enrollment         (User JWT, admin|tecnico)
-          -> enrollmentCode (6 digits, 30 min, single use), shown once
+2. POST   /devices/:id/enrollment         (User JWT, admin)
+          -> enrollmentCode (6 digits, 30 min, single use), shown once;
+             deactivating the device invalidates it
 
 3. POST   /device-enrollment/activate     (public, from the tablet)
           body: publicId + code (+ optional technical info)

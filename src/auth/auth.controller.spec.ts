@@ -18,6 +18,7 @@ import { AuthController, LOGIN_RATE_LIMIT } from './auth.controller';
 import { AuthService } from './auth.service';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
+import { USER_EMAIL_TAKEN } from './user-email-taken.exception';
 
 /**
  * Contrato HTTP del modulo auth.
@@ -157,7 +158,7 @@ describe('AuthController (HTTP)', () => {
       expect(userRepository.save).not.toHaveBeenCalled();
     });
 
-    it('permite al admin crear un usuario y nunca devuelve el password', async () => {
+    it('permite al admin crear un usuario y devuelve solo sus cinco campos, sin token', async () => {
       const response = await request(server)
         .post('/auth/register')
         .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
@@ -170,12 +171,15 @@ describe('AuthController (HTTP)', () => {
       expect(created.password).not.toBe(PASSWORD);
       expect(bcrypt.compareSync(PASSWORD, created.password!)).toBe(true);
 
-      expect(response.body).not.toHaveProperty('password');
-      expect(response.body).toMatchObject({
+      expect(response.body).toEqual({
+        id: expect.any(String) as string,
         email: 'nuevo@acme.com',
         fullName: 'Nuevo Usuario',
-        token: 'signed-jwt',
+        roles: [ValidRoles.user],
+        isActive: true,
       });
+      // Crear una cuenta no es entrar con ella: ni siquiera se firma.
+      expect(jwtService.sign).not.toHaveBeenCalled();
     });
 
     it('crea el usuario con los roles indicados por el admin', async () => {
@@ -190,6 +194,22 @@ describe('AuthController (HTTP)', () => {
       );
       const created = response.body as Partial<User>;
       expect(created.roles).toContain(ValidRoles.tecnico);
+    });
+
+    it('email repetido: 400 con un codigo estable y sin el detalle de PostgreSQL', async () => {
+      userRepository.save.mockRejectedValueOnce({
+        code: '23505',
+        detail: 'Key (email)=(ana@acme.com) already exists.',
+      });
+
+      const response = await request(server)
+        .post('/auth/register')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+        .send({ email: 'ana@acme.com', password: PASSWORD, fullName: 'Ana' })
+        .expect(400);
+
+      expect(response.body).toMatchObject({ code: USER_EMAIL_TAKEN });
+      expect(response.text).not.toContain('Key (');
     });
 
     it('elimina roles duplicados', async () => {
