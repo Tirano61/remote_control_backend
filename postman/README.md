@@ -55,9 +55,11 @@ otherwise the account would be created and could not log in, because
 
 ### Reset administrator password
 
-If the administrator password is lost, it is also recovered from the console.
-There is no forgot-password endpoint, no reset token and no way to do this from
-`remote_control_web`:
+If the administrator password is lost and **no administrator can log in**, it is
+also recovered from the console. There is no forgot-password endpoint and no reset
+token. While another administrator can still log in, that one sets a new password
+for the account instead, with `PATCH /auth/users/:id/password` (*Change user
+password* in this collection, or from `remote_control_web` once it offers it):
 
 ```powershell
 $env:RESET_ADMIN_EMAIL = "admin@example.com"
@@ -175,6 +177,14 @@ accounts by name (`GET /auth/users`), with the filters `role`, `isActive` and `s
 included disabled, and stores nothing. *Register user* with an email that already has
 an account answers `400` with `code: USER_EMAIL_TAKEN`.
 
+*Change user password* (01 - Authentication) is not part of the flow either. It sets
+`{{managedUserNewPassword}}`, filled in by hand (10–50 characters, with an uppercase
+letter, a lowercase letter and a digit or symbol), as the new password of the account
+created by *Register user*. The body is only `newPassword`: your admin token is all it
+takes. It answers `204` with no body. It signs that account out everywhere and
+closes its live assistance, like *Deactivate user*, but leaves it active. Pointed at your own account it signs you out too: run *Login user* again with
+the new password and update `userPassword`.
+
 Between steps 03 and 04, *Update device* with `"isActive": false` invalidates the
 generated code for good: enabling the device again does not bring it back, and step 03
 has to be repeated.
@@ -270,8 +280,9 @@ Captured automatically by the test scripts:
 ```text
 userToken          Login user, Check user status
 userId             Login user, Check user status
-managedUserId      Register user (the CREATED user; Deactivate user and
-                   Reactivate user act on it, never on the logged-in admin)
+managedUserId      Register user (the CREATED user; Deactivate user,
+                   Reactivate user and Change user password act on it, never
+                   on the logged-in admin)
 deviceId           Create device, Generate enrollment, Activate device
 publicId           Create device, Generate enrollment, Activate device
 enrollmentCode     Generate enrollment
@@ -291,6 +302,7 @@ Filled in by hand:
 baseUrl
 userEmail
 userPassword
+managedUserNewPassword   only for Change user password (a secret, starts empty)
 ```
 
 Nothing is written to the console by any script.

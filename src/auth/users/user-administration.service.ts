@@ -14,10 +14,12 @@ import {
 } from '../../revocation/identity-revocation.service';
 import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
+import { hashPassword } from '../password';
 import {
   AdministeredUserResponse,
   toAdministeredUser,
 } from './administered-user';
+import { ChangeUserPasswordDto } from './dto/change-user-password.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
   UserRevocationIncompleteException,
@@ -36,14 +38,19 @@ interface UpdateOutcome {
 }
 
 /**
- * Desactivacion y reactivacion administrativa de usuarios.
+ * Desactivacion, reactivacion y cambio de contrasena administrativos de
+ * usuarios.
  *
- * Es la operacion que el Prompt 37 dejo pendiente: hasta ahora un tecnico solo
- * podia desactivarse por fuera del backend (SQL), y su revocacion esperaba a su
- * siguiente mensaje de tiempo real. Aqui la revocacion se aplica ENTERA antes
- * de responder, con la misma arquitectura que la desactivacion de un
- * dispositivo (`DevicesService.update`) y la MISMA barrera
+ * La desactivacion es la operacion que el Prompt 37 dejo pendiente: hasta
+ * entonces un tecnico solo podia desactivarse por fuera del backend (SQL), y su
+ * revocacion esperaba a su siguiente mensaje de tiempo real. Aqui la revocacion
+ * se aplica ENTERA antes de responder, con la misma arquitectura que la
+ * desactivacion de un dispositivo (`DevicesService.update`) y la MISMA barrera
  * (`IdentityRevocationService`): no hay una segunda.
+ *
+ * El cambio de contrasena (Prompt 51) es la misma revocacion con otra escritura:
+ * la cuenta sigue activa, pero nada de lo que obtuvo con la contrasena anterior
+ * (tokens, sockets, la sesion remota en curso) sigue valiendo.
  */
 @Injectable()
 export class UserAdministrationService {
@@ -176,6 +183,99 @@ export class UserAdministrationService {
   }
 
   /**
+   * Pone una contrasena nueva a cualquier cuenta: un tecnico, otro
+   * administrador, el propio administrador o una cuenta inactiva. Solo lo llama
+   * un `admin` (`@Auth`): su token basta. No pide la contrasena anterior de la
+   * cuenta ni la del administrador.
+   *
+   * 1. Hashea la contrasena nueva con `hashPassword`, el mismo formato que el
+   *    alta y que comprueba el login, antes de bloquear nada.
+   * 2. Transaccion, con el lock de `update` (las dos filas, una sentencia, orden
+   *    de id, `FOR NO KEY UPDATE`), asi que se serializa con desactivaciones y
+   *    con otros cambios de contrasena de cualquiera de las dos cuentas:
+   *    - la cuenta existe (`404`);
+   *    - el administrador, releido con su fila bloqueada, SIGUE activo,
+   *      `admin` y en la generacion de token de la peticion (`401`/`403`):
+   *      un administrador desactivado, sin rol o cuya contrasena cambio
+   *      mientras tanto no completa la operacion;
+   *    - escribe el hash y avanza la generacion de la cuenta: ningun token
+   *      anterior vuelve a servir, ni para REST ni para un handshake, y
+   *      `check-status` ya no puede renovarlos;
+   *    - cierra con `endedBy: SYSTEM` sus sesiones vivas como tecnico (sesion
+   *      CLOSED + solicitud COMPLETED), igual que la desactivacion: se
+   *      autorizaron con la identidad que ahora se retira.
+   * 3. Commit y, en el mismo tick: `remote-session:closed` a los dos extremos
+   *    de cada sesion cerrada y la barrera de revocacion, que cierra todos sus
+   *    sockets e invalida cualquier handshake u operacion en vuelo.
+   * 4. `204` si el paso 3 termino entero; si no, `500` con
+   *    `USER_REVOCATION_INCOMPLETE`. La contrasena ya esta cambiada y repetir
+   *    la peticion (con la misma o con otra) vuelve a aplicar la revocacion.
+   *
+   * Un login concurrente que leyo el hash anterior antes del commit firma un
+   * token de la generacion anterior: el primer uso de ese token ya es un `401`.
+   *
+   * Si el administrador cambia SU contrasena, su propio token tambien queda
+   * invalidado: tiene que iniciar sesion de nuevo. Si cambia la de otra cuenta,
+   * su generacion no cambia y su sesion sigue igual.
+   *
+   * No toca `email`, `fullName`, `roles` ni `isActive`.
+   */
+  async changePassword(
+    id: string,
+    { newPassword }: ChangeUserPasswordDto,
+    actor: User,
+  ): Promise<void> {
+    const passwordHash = hashPassword(newPassword);
+
+    const closed = await this.dataSource.transaction(
+      async (manager): Promise<RemoteSession[]> => {
+        const locked = await this.lockAccounts(manager, [id, actor.id]);
+
+        if (!locked.some((user) => user.id === id))
+          throw new NotFoundException(`User with id ${id} not found`);
+
+        this.assertActorStillAdmin(
+          locked.find((user) => user.id === actor.id),
+          actor,
+        );
+
+        await this.writePassword(manager, id, passwordHash);
+
+        return this.remoteSessionsService.closeLiveSessionsWithin(
+          manager,
+          { technicianId: id },
+          new Date(),
+        );
+      },
+    );
+
+    // Mismo orden que `update`: el aviso de cierre aun llega a los dos
+    // extremos, despues la barrera desconecta al tecnico. Sin `await`.
+    this.remoteSessionsService.announceSystemClosures(closed);
+
+    const failures = this.identityRevocationService.revoke(
+      RevocableIdentityKind.TECHNICIAN,
+      id,
+    );
+
+    // Quien, sobre que cuenta (la hora la pone el logger). Solo ids: nada de
+    // emails, contrasenas, hashes ni tokens.
+    this.logger.warn(
+      `Password of user ${id} changed by admin ${actor.id}` +
+        (id === actor.id ? ' (own account)' : '') +
+        `: previous tokens invalidated, ` +
+        `${closed.length} live remote session(s) closed by SYSTEM` +
+        (closed.length > 0
+          ? ` (${closed.map((session) => session.id).join(', ')})`
+          : '') +
+        `; realtime access revoked` +
+        (failures > 0 ? ` with ${failures} failed step(s)` : ''),
+    );
+
+    if (failures > 0) throw new UserRevocationIncompleteException();
+  }
+
+  /**
    * Bloquea las cuentas indicadas con `FOR NO KEY UPDATE`, en una sola
    * sentencia y en orden de id.
    *
@@ -235,6 +335,30 @@ export class UserAdministrationService {
       .update(User)
       .set({
         isActive,
+        tokenVersion: () => '"tokenVersion" + 1',
+        updated_at: () => 'CURRENT_TIMESTAMP',
+      })
+      .where('id = :id', { id })
+      .execute();
+  }
+
+  /**
+   * El hash nuevo y una generacion de token nueva en el mismo UPDATE. Nada mas:
+   * `email`, `fullName`, `roles` e `isActive` quedan como estaban.
+   *
+   * El hash solo viaja como parametro de esta sentencia. Si fallara, el error
+   * de TypeORM lo llevaria dentro, y `SafeConsoleLogger` lo quita al imprimir.
+   */
+  private async writePassword(
+    manager: EntityManager,
+    id: string,
+    passwordHash: string,
+  ): Promise<void> {
+    await manager
+      .createQueryBuilder()
+      .update(User)
+      .set({
+        password: passwordHash,
         tokenVersion: () => '"tokenVersion" + 1',
         updated_at: () => 'CURRENT_TIMESTAMP',
       })

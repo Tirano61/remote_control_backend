@@ -663,9 +663,10 @@ The checks are:
 
 1. the same ones the HTTP strategy applies — signature and expiry, the user
    exists, the user is `isActive`, and the token was issued after the last
-   deactivation/reactivation of the account (see
-   [Technician deactivation](#technician-deactivation)). An inactive user, or a
-   token from before such a change, is rejected;
+   deactivation/reactivation or password change of the account (see
+   [Technician deactivation](#technician-deactivation) and
+   [Password change](#password-change)). An inactive user, or a token from
+   before such a change, is rejected;
 2. the user was not revoked while those checks were running (see
    [Revocation](#revocation));
 3. the user holds at least one of the namespace roles, read from the freshly
@@ -818,6 +819,65 @@ and keeps receiving the events of `technicians:all` and of its personal room;
 they carry only ids, and reading anything behind them requires REST, which is
 refused. A later `PATCH /auth/users/:id` (deactivating again, or reactivating)
 also sweeps whatever was left.
+
+## Password change
+
+An `admin` sets a new password for an account with
+`PATCH /auth/users/:id/password` (see
+[ENDPOINTS.md](ENDPOINTS.md#patch-authusersidpassword)): a technician, another
+admin, their own account, or an inactive one. The body carries only `newPassword`;
+the admin token is all it takes. For realtime it is **the same revocation as a
+deactivation**, but the account keeps its `isActive`. It is confirmed before the
+request answers `204`:
+
+```text
+1. transaction  lock the user row (and the calling admin's row), FOR NO KEY UPDATE
+                re-check the calling admin
+                write the new password hash, advance the account's token generation
+                close the user's live sessions: CLOSED + endedBy SYSTEM,
+                support request COMPLETED
+2. commit
+3. same tick    remote-session:closed { endedBy: "SYSTEM" } to both sides
+                raise the revocation barrier for that user
+                close every /technicians socket of the user
+4. 204          the HTTP response
+```
+
+What `remote_control_web` sees on every open tab of that account, in this order:
+
+1. `remote-session:closed` with `endedBy: "SYSTEM"` if a session was live;
+2. a `disconnect` with reason `io server disconnect`.
+
+Then every reconnection attempt with a token issued before the change fails with
+`connect_error` `Unauthorized`, and every REST call with it answers `401`. The web app
+treats it as a logout, like a deactivation; logging in with the new password gives a
+token that connects normally. Nothing comes back: the closed session stays `CLOSED`,
+and a new assistance needs a new support request accepted on the tablet.
+
+When the admin changes **their own** password, the tab that sent the request is one
+of those tabs: it receives the `disconnect` too, and its token stops working, even
+though the request itself answers `204`. When the admin changes **another** account's
+password, nothing happens to the admin's sockets.
+
+What `remote_control_device` sees: the same as for a deactivated technician, the
+`remote-session:closed` with `endedBy: "SYSTEM"` of the session that was live, and
+nothing else. Its socket stays connected and the device stays `ONLINE`.
+
+From the `204` on, the guarantees of [Technician deactivation](#technician-deactivation)
+hold for that account: no handshake with an earlier token completes (including one
+that had already read the account), no earlier socket stays connected, no
+`remote-session:join` or `webrtc:*` of an earlier socket is accepted, and no remote
+session of the account is `CONNECTING` or `ACTIVE`. The difference is that the account
+can log in again at once, with the new password, and work normally from there.
+
+A request refused before the transaction commits (`400`, `401`, `403`, `404`, `429`,
+or a database failure) changes nothing: no session is closed and no socket, of the
+account or of the admin, is touched.
+
+`npm run reset:admin-password` (console) also advances the token generation, but it
+does not go through the backend process: it is a change made outside the backend.
+REST, login and new handshakes refuse the earlier tokens at once, and an already open
+socket is revoked at its next join or signaling message, as described above.
 
 ## Events received by remote_control_web
 
@@ -1536,8 +1596,9 @@ time:
    * a tablet: the device exists, is `isActive`, and the credential the socket
      authenticated with is still the device's current one;
    * a technician: the user exists, is `isActive`, the socket's token is still
-     of the account's current generation (no deactivation/reactivation since
-     the handshake) and the user still has the `admin` or `tecnico` role;
+     of the account's current generation (no deactivation/reactivation or
+     password change since the handshake) and the user still has the `admin`
+     or `tecnico` role;
 4. the identity must not have been revoked while 2 and 3 were being read, and
    the socket must still be connected and joined to that session → otherwise
    `UNAUTHORIZED` (or `NOT_JOINED` if it switched sessions meanwhile). This last
@@ -1568,7 +1629,8 @@ NOT_JOINED       The socket has not joined that RemoteSession, or it is joined
 UNAUTHORIZED     The session does not exist, is CLOSED, or belongs to another
                  device/technician; or the identity of the socket is no longer
                  authorized (device deactivated or re-enrolled, technician
-                 deactivated, inactive or without a technician role). The cases are
+                 deactivated, inactive, without a technician role, or with a
+                 token from before a password change). The cases are
                  indistinguishable on purpose. Also returned if the socket
                  somehow carries no identity. After a revocation the socket is
                  usually closed by the server as well, so the ACK may never
@@ -1603,9 +1665,11 @@ acknowledgement never hangs.
 What happens when the backend withdraws the authorization of an identity that
 may be connected: a **device** (`PATCH /devices/:id` with `isActive: false`, or
 a re-enrollment through `POST /device-enrollment/activate`) or a **technician**
-(`PATCH /auth/users/:id` with `isActive: false` or a reactivation, or found
-inactive or without a technician role by the re-validation; see
-[Technician deactivation](#technician-deactivation)).
+(`PATCH /auth/users/:id` with `isActive: false` or a reactivation,
+`PATCH /auth/users/:id/password`, or found inactive, without a technician role or
+with a superseded token by the re-validation; see
+[Technician deactivation](#technician-deactivation) and
+[Password change](#password-change)).
 
 ## The property
 
@@ -1648,6 +1712,14 @@ of the barrier failed (closing the sockets, for example), the request answers
 `500` with `code: USER_REVOCATION_INCOMPLETE` instead of `200`: the barrier
 itself is already up (it cannot fail), and repeating the request runs every
 step again.
+
+For an account whose password is changed through
+`PATCH /auth/users/:id/password`: the same four steps, before answering `204` (see
+[Password change](#password-change)). The failures answer the same: `500` with
+nothing applied if the transaction fails, `500` with
+`code: USER_REVOCATION_INCOMPLETE` if a step of the barrier failed after the
+commit (the new password is already stored; repeating the request runs every
+step again).
 
 For a technician found by the re-validation (changed outside the backend): the
 change is already committed in PostgreSQL by whoever made it; the backend raises
@@ -1740,11 +1812,13 @@ authorized it from the previous installation. A new support request is needed.
   user row with `FOR SHARE` and checks `isActive` and the token generation, and
   later locks the device row with `FOR SHARE` and checks `isActive`: each
   serializes with the corresponding revocation's `FOR NO KEY UPDATE`.
-  Technician deactivation first → `401`; device revocation first → `409`;
-  creation first → the revocation sees the new session and closes it.
+  Technician deactivation or password change first → `401`; device revocation
+  first → `409`; creation first → the revocation sees the new session and
+  closes it.
 * **Lock order** is device → remote session → support request in the device
   revocation, user (+ calling admin, in id order) → remote session → support
-  request in the technician deactivation, remote session → support request in
+  request in the technician deactivation and in the password change, remote
+  session → support request in
   the closes, and user (shared) → support request → device (shared) in the
   creation. The creation takes the user lock while holding nothing; it never
   waits on the device while holding the support request of a live session (it
@@ -1757,6 +1831,13 @@ authorized it from the previous installation. A new support request is needed.
   closed once. Two admins deactivating *each other*: the second one re-reads
   its own row, finds itself inactive and answers `401`, so an active admin
   always remains.
+* **Password changes.** They take the same two row locks as a deactivation, so
+  they wait for each other and for deactivations of either account. Two changes
+  of the same account: both `204`, the last one to commit stays, and each one
+  revokes. Two admins changing each other's password: the second re-reads its
+  own row, finds its token generation advanced and answers `401`. An admin
+  deactivated or demoted while changing a password answers `401`/`403` and
+  changes nothing: the admin is re-checked with its row locked.
 * **Idempotency.** Revoking an identity that has nothing left changes nothing
   and emits nothing.
 
@@ -1787,6 +1868,18 @@ and a new assistance afterwards. After every `200` the test checks that no old
 socket can signal, no session is live, REST refuses the user, no session can be
 created, the tablet received the close and is still `ONLINE`.
 
+Password change through `PATCH /auth/users/:id/password`
+(`test/user-password-administration.db-spec.ts`), with real passwords and tokens
+from `POST /auth/login`: two tabs, an `ACTIVE` and a `CONNECTING` session, the
+tablet notified and still `ONLINE`, another technician's session untouched, the
+admin's own sockets and assistance kept when changing someone else's password and
+cut when changing their own; deterministic races with a login, a
+`GET /auth/check-status` and a handshake held after reading the account, a
+`POST /remote-sessions` and a second change held on a real row lock, two admins
+changing each other's password, an admin deactivated, demoted or with their own
+password changed in the middle; rollback on a PostgreSQL failure and a failure
+after the commit.
+
 ## Limitations
 
 * **One backend instance.** The barrier lives in the memory of the process,
@@ -1796,8 +1889,9 @@ created, the tablet received the close and is still `ONLINE`.
   would drop, but a handshake in flight in B could complete, and B would not
   close its sockets until then. Several instances need the revocation broadcast
   between them (shared Socket.IO adapter, or PostgreSQL `LISTEN/NOTIFY`).
-  The same applies to `PATCH /auth/users/:id`: its `200` means the revocation
-  is complete in the instance that served it. What does not depend on the
+  The same applies to `PATCH /auth/users/:id` and
+  `PATCH /auth/users/:id/password`: their `200`/`204` means the revocation is
+  complete in the instance that served it. What does not depend on the
   instance is enforced through PostgreSQL everywhere at once: REST, login and
   new handshakes refuse the user (they re-read `isActive` and the token
   generation), session creation is serialized on the user row, and the live
@@ -1807,8 +1901,11 @@ created, the tablet received the close and is still `ONLINE`.
   next join or message of a socket finds the user/device inactive (the whole
   identity is revoked, and its session closed) or a device credential replaced
   (only that socket is closed). Supported revocations are `PATCH /devices/:id`,
-  the enrollment and `PATCH /auth/users/:id`. Editing `users.tokenVersion` by
-  hand is not supported either.
+  the enrollment, `PATCH /auth/users/:id` and `PATCH /auth/users/:id/password`.
+  Editing `users.tokenVersion` by hand is not supported either.
+  `npm run reset:admin-password` writes from the console, outside the backend
+  process: it is revoked lazily in the same way (see
+  [Password change](#password-change)).
 * **Support requests of a deactivated technician that have no session**
   (`ASSIGNED`, or `ACCEPTED` before the session was started) are left as they
   are, like those of a deactivated device: they grant no access by themselves
@@ -2256,8 +2353,9 @@ Technician and device closes keep their existing behaviour (event only to the
 side that did not close).
 
 A revocation is also a SYSTEM close, without any grace period: deactivating or
-re-enrolling a device, or deactivating a technician through
-`PATCH /auth/users/:id`, closes the live session inside the same transaction,
+re-enrolling a device, deactivating a technician through
+`PATCH /auth/users/:id`, or changing their password through
+`PATCH /auth/users/:id/password`, closes the live session inside the same transaction,
 and a technician found inactive by the re-validation gets their live session
 closed right away. It uses the same transition, the same row lock and the same events,
 so the race rules above apply unchanged. See [Revocation](#revocation).

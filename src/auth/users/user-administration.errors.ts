@@ -5,7 +5,8 @@ import {
 } from '@nestjs/common';
 
 /**
- * Codigos de aplicacion de `PATCH /auth/users/:id`.
+ * Codigos de aplicacion de `PATCH /auth/users/:id` y
+ * `PATCH /auth/users/:id/password`.
  *
  * Viajan en el campo `code` del cuerpo de error, ademas de lo que Nest pone
  * siempre (`statusCode`, `message`, `error`). Son parte del contrato: el
@@ -16,9 +17,10 @@ import {
 export const USER_SELF_DEACTIVATION = 'USER_SELF_DEACTIVATION';
 
 /**
- * El cambio de `isActive` quedo CONFIRMADO en PostgreSQL (con el cierre de las
- * sesiones), pero la revocacion en tiempo real no termino de aplicarse. Repetir
- * la misma peticion es seguro y la vuelve a aplicar entera.
+ * El cambio (de `isActive` o de la contrasena) quedo CONFIRMADO en PostgreSQL,
+ * con el cierre de las sesiones, pero la revocacion en tiempo real no termino
+ * de aplicarse. Repetir la misma peticion es seguro y la vuelve a aplicar
+ * entera.
  */
 export const USER_REVOCATION_INCOMPLETE = 'USER_REVOCATION_INCOMPLETE';
 

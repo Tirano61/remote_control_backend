@@ -16,7 +16,10 @@ import {
   TokenBucketRateLimiter,
 } from './token-bucket-rate-limiter';
 
-/** Codigo estable del `429` de los endpoints publicos de autenticacion. */
+/**
+ * Codigo estable del `429` de los endpoints limitados por direccion: los
+ * publicos de autenticacion y `PATCH /auth/users/:id/password`.
+ */
 export const AUTH_RATE_LIMITED = 'AUTH_RATE_LIMITED';
 
 /** Demasiados intentos desde la misma direccion. No se comprobo nada. */
@@ -103,8 +106,12 @@ export class ClientRateLimitGuard implements CanActivate {
 }
 
 /**
- * Para los endpoints SIN autenticacion que comprueban un secreto. No protege la
- * ruta ni sustituye a `@Auth()` o `@DeviceAuth()`.
+ * Para los endpoints SIN autenticacion que comprueban un secreto, y para
+ * `PATCH /auth/users/:id/password`, que hashea con bcrypt y revoca en cada
+ * peticion. No protege la ruta ni sustituye a `@Auth()` o `@DeviceAuth()`.
+ *
+ * Junto a `@Auth()`, el orden de los decoradores decide si cuenta tambien las
+ * peticiones sin token: se aplican de abajo arriba.
  */
 export const LimitByClient = (limit: TokenBucketLimit) =>
   applyDecorators(
