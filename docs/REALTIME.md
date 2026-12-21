@@ -825,13 +825,12 @@ also sweeps whatever was left.
 An `admin` sets a new password for an account with
 `PATCH /auth/users/:id/password` (see
 [ENDPOINTS.md](ENDPOINTS.md#patch-authusersidpassword)): a technician, another
-admin, their own account, or an inactive one. For realtime it is **the same
-revocation as a deactivation**, but the account keeps its `isActive`. It is
-confirmed before the request answers `204`:
+admin, their own account, or an inactive one. The body carries only `newPassword`;
+the admin token is all it takes. For realtime it is **the same revocation as a
+deactivation**, but the account keeps its `isActive`. It is confirmed before the
+request answers `204`:
 
 ```text
-0. no lock      re-read the calling admin, check adminPassword
-                (wrong: 403, and nothing below happens)
 1. transaction  lock the user row (and the calling admin's row), FOR NO KEY UPDATE
                 re-check the calling admin
                 write the new password hash, advance the account's token generation
@@ -871,8 +870,9 @@ that had already read the account), no earlier socket stays connected, no
 session of the account is `CONNECTING` or `ACTIVE`. The difference is that the account
 can log in again at once, with the new password, and work normally from there.
 
-A wrong `adminPassword` (`403 ADMIN_PASSWORD_INVALID`) changes nothing: no session is
-closed and no socket, of the account or of the admin, is touched.
+A request refused before the transaction commits (`400`, `401`, `403`, `404`, `429`,
+or a database failure) changes nothing: no session is closed and no socket, of the
+account or of the admin, is touched.
 
 `npm run reset:admin-password` (console) also advances the token generation, but it
 does not go through the backend process: it is a change made outside the backend.
@@ -1714,8 +1714,7 @@ itself is already up (it cannot fail), and repeating the request runs every
 step again.
 
 For an account whose password is changed through
-`PATCH /auth/users/:id/password`: the same four steps, after checking the calling
-admin's password and before answering `204` (see
+`PATCH /auth/users/:id/password`: the same four steps, before answering `204` (see
 [Password change](#password-change)). The failures answer the same: `500` with
 nothing applied if the transaction fails, `500` with
 `code: USER_REVOCATION_INCOMPLETE` if a step of the barrier failed after the
@@ -1838,10 +1837,7 @@ authorized it from the previous installation. A new support request is needed.
   revokes. Two admins changing each other's password: the second re-reads its
   own row, finds its token generation advanced and answers `401`. An admin
   deactivated or demoted while changing a password answers `401`/`403` and
-  changes nothing. The calling admin's password is checked before taking any
-  lock; the transaction then proves it is still current, because every password
-  change advances the generation and the admin's generation is re-checked with
-  its row locked.
+  changes nothing: the admin is re-checked with its row locked.
 * **Idempotency.** Revoking an identity that has nothing left changes nothing
   and emits nothing.
 

@@ -18,7 +18,7 @@ import { hashPassword } from './password';
  *
  * Desde el Prompt 51 un administrador que SI puede entrar cambia la contrasena
  * de cualquier cuenta, otros administradores incluidos, con
- * `PATCH /auth/users/:id/password` (con su token y su propia contrasena). Este
+ * `PATCH /auth/users/:id/password`, con su token de `admin`. Este
  * script sigue siendo la unica salida cuando ningun administrador puede entrar.
  *
  * Tampoco hay recuperacion por email ni tokens de reset: quien pueda ejecutar

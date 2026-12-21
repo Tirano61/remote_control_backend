@@ -24,8 +24,9 @@ import { UserListService } from './user-list.service';
 
 /**
  * Cambios de contrasena por direccion de origen: 10 seguidos y, despues, 10 por
- * minuto. El mismo ritmo que `POST /auth/login`: probar contrasenas de
- * administrador aqui, con un token robado, no es mas rapido que en el login.
+ * minuto, el ritmo de `POST /auth/login`. Cada uno cuesta un hash bcrypt (que
+ * bloquea el proceso unos 70 ms) y una revocacion completa; un admin no necesita
+ * mas, y un token robado no puede encadenarlos sin freno.
  */
 export const USER_PASSWORD_CHANGE_RATE_LIMIT: TokenBucketLimit = {
   capacity: 10,
@@ -82,9 +83,9 @@ export class UserAdministrationController {
   }
 
   /**
-   * Pone una contrasena nueva a cualquier cuenta, previa comprobacion de la
-   * contrasena actual del administrador. Invalida todo lo que la cuenta obtuvo
-   * antes: ver `UserAdministrationService.changePassword`.
+   * Pone una contrasena nueva a cualquier cuenta. Basta el token de `admin`: el
+   * body solo lleva `newPassword`. Invalida todo lo que la cuenta obtuvo antes:
+   * ver `UserAdministrationService.changePassword`.
    *
    * `204` sin cuerpo: no hay nada que devolver, y menos una credencial.
    *

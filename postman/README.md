@@ -180,11 +180,9 @@ an account answers `400` with `code: USER_EMAIL_TAKEN`.
 *Change user password* (01 - Authentication) is not part of the flow either. It sets
 `{{managedUserNewPassword}}`, filled in by hand (10–50 characters, with an uppercase
 letter, a lowercase letter and a digit or symbol), as the new password of the account
-created by *Register user*, confirmed with your own `{{userPassword}}`. It answers
-`204` with no body. A wrong `{{userPassword}}` answers `403` with
-`code: ADMIN_PASSWORD_INVALID` and keeps your session. It signs that account out
-everywhere and closes its live assistance, like *Deactivate user*, but leaves it
-active. Pointed at your own account it signs you out too: run *Login user* again with
+created by *Register user*. The body is only `newPassword`: your admin token is all it
+takes. It answers `204` with no body. It signs that account out everywhere and
+closes its live assistance, like *Deactivate user*, but leaves it active. Pointed at your own account it signs you out too: run *Login user* again with
 the new password and update `userPassword`.
 
 Between steps 03 and 04, *Update device* with `"isActive": false` invalidates the

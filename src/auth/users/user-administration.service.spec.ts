@@ -17,10 +17,8 @@ import {
 } from '../../revocation/identity-revocation.service';
 import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
-import { hashPassword, verifyPassword } from '../password';
+import { verifyPassword } from '../password';
 import {
-  ADMIN_PASSWORD_INVALID,
-  AdminPasswordInvalidException,
   USER_REVOCATION_INCOMPLETE,
   USER_SELF_DEACTIVATION,
   UserRevocationIncompleteException,
@@ -151,27 +149,7 @@ describe('UserAdministrationService', () => {
     },
   };
 
-  /**
-   * Lectura del administrador fuera de la transaccion (`changePassword`, paso
-   * 1): una copia de la fila, con las columnas pedidas.
-   */
-  const findOne = jest.fn();
-  const readAccount = ({
-    where: { id },
-  }: {
-    where: { id: string };
-  }): Promise<User | null> => {
-    const row = users.get(id);
-
-    return Promise.resolve(row ? ({ ...row } as User) : null);
-  };
-
   const dataSource = {
-    getRepository: (entity: unknown) => {
-      if (entity !== User) throw new Error('repositorio inesperado');
-
-      return { findOne };
-    },
     transaction: async (run: (m: unknown) => Promise<unknown>) => {
       const snapshot = new Map(
         [...users].map(([id, user]) => [id, { ...user } as User]),
@@ -203,9 +181,6 @@ describe('UserAdministrationService', () => {
 
     revocation = new IdentityRevocationService();
     revocation.subscribe((kind, id) => order.push(`revoke:${kind}:${id}`));
-
-    findOne.mockReset();
-    findOne.mockImplementation(readAccount);
 
     closeLiveSessionsWithin = jest.fn(() => Promise.resolve([]));
     announceSystemClosures = jest.fn((sessions: RemoteSession[]) =>
@@ -513,23 +488,8 @@ describe('UserAdministrationService', () => {
   });
 
   describe('cambio de contrasena', () => {
-    const ADMIN_PASSWORD = 'Admin12345';
     const NEW_PASSWORD = 'NuevaClave2026';
-    const dto = (adminPassword = ADMIN_PASSWORD) => ({
-      newPassword: NEW_PASSWORD,
-      adminPassword,
-    });
-
-    /** Un hash bcrypt de verdad, una vez: cuesta lo mismo que en produccion. */
-    let adminHash: string;
-
-    beforeAll(() => {
-      adminHash = hashPassword(ADMIN_PASSWORD);
-    });
-
-    beforeEach(() => {
-      (users.get(admin.id) as User).password = adminHash;
-    });
+    const dto = () => ({ newPassword: NEW_PASSWORD });
 
     /** Lo que se escribio en el logger, en todos los niveles. */
     const logged = (): string =>
@@ -541,17 +501,6 @@ describe('UserAdministrationService', () => {
         )
         .map((value) => String(value))
         .join('\n');
-
-    const expectNothingChanged = (before: Map<string, User>) => {
-      expect(updates).toEqual([]);
-      for (const [id, row] of before) expect(users.get(id)).toEqual(row);
-      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
-      expect(announceSystemClosures).not.toHaveBeenCalled();
-      expect(order).toEqual([]);
-    };
-
-    const snapshot = () =>
-      new Map([...users].map(([id, row]) => [id, { ...row } as User]));
 
     it('ADMIN cambia la de un tecnico: hash nuevo, generacion nueva, sesiones cerradas, aviso y barrera, en ese orden', async () => {
       const session = liveSession(technician.id);
@@ -567,7 +516,6 @@ describe('UserAdministrationService', () => {
 
       // El formato del alta y del login: bcrypt con el coste de la aplicacion.
       expect(stored.password).toMatch(/^\$2b\$10\$/);
-      expect(stored.password).not.toBe(before.password);
       expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
       expect(stored.tokenVersion).toBe(before.tokenVersion + 1);
 
@@ -599,27 +547,15 @@ describe('UserAdministrationService', () => {
       ).toBe(false);
 
       // El admin que actua no cambia: su sesion sigue.
-      expect((users.get(admin.id) as User).tokenVersion).toBe(0);
+      expect(users.get(admin.id)).toEqual(admin);
       expect(revocation.isAdmissible(TECHNICIAN, admin.id, stampBefore)).toBe(
         true,
       );
     });
 
-    it('lee al admin con su hash y lo bloquea despues, junto a la cuenta, en una sentencia, en orden de id y FOR NO KEY UPDATE', async () => {
+    it('bloquea en una sentencia las filas de la cuenta y del admin, en orden de id y FOR NO KEY UPDATE', async () => {
       await service.changePassword(technician.id, dto(), actor());
 
-      expect(findOne).toHaveBeenCalledTimes(1);
-      expect(findOne).toHaveBeenCalledWith({
-        where: { id: admin.id },
-        select: {
-          id: true,
-          fullName: true,
-          isActive: true,
-          roles: true,
-          tokenVersion: true,
-          password: true,
-        },
-      });
       expect(lockQueries).toEqual([
         {
           ids: [technician.id, admin.id],
@@ -639,8 +575,7 @@ describe('UserAdministrationService', () => {
       expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
       expect(stored.tokenVersion).toBe(1);
       expect(stored.roles).toEqual([ValidRoles.admin]);
-      expect((users.get(admin.id) as User).password).toBe(adminHash);
-      expect((users.get(admin.id) as User).tokenVersion).toBe(0);
+      expect(users.get(admin.id)).toEqual(admin);
       expect(order).toEqual(['announce:0', `revoke:${TECHNICIAN}:${other.id}`]);
     });
 
@@ -649,7 +584,6 @@ describe('UserAdministrationService', () => {
 
       const stored = users.get(admin.id) as User;
       expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
-      expect(await verifyPassword(ADMIN_PASSWORD, stored.password)).toBe(false);
       expect(stored.tokenVersion).toBe(1);
       expect(stored.isActive).toBe(true);
       expect(stored.roles).toEqual([ValidRoles.admin]);
@@ -675,86 +609,35 @@ describe('UserAdministrationService', () => {
 
       await service.changePassword(sales.id, dto(), actor());
 
-      expect(
-        await verifyPassword(
-          NEW_PASSWORD,
-          (users.get(sales.id) as User).password,
-        ),
-      ).toBe(true);
-      expect((users.get(sales.id) as User).roles).toEqual([
-        ValidRoles.sales,
-        ValidRoles.user,
-      ]);
+      const stored = users.get(sales.id) as User;
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.roles).toEqual([ValidRoles.sales, ValidRoles.user]);
     });
 
-    describe('la contrasena del administrador', () => {
-      it.each([
-        ['equivocada', 'Otra12345'],
-        ['sin formato de contrasena', 'zzzz'],
-        ['la nueva, no la actual', NEW_PASSWORD],
-      ])(
-        '%s: 403 ADMIN_PASSWORD_INVALID sin bloquear, escribir ni revocar nada',
-        async (_label, wrong) => {
-          const before = snapshot();
-          const stamp = revocation.stamp();
-
-          const error = await service
-            .changePassword(technician.id, dto(wrong), actor())
-            .catch((caught: unknown) => caught);
-
-          expect(error).toBeInstanceOf(AdminPasswordInvalidException);
-          expect((error as AdminPasswordInvalidException).getStatus()).toBe(
-            HttpStatus.FORBIDDEN,
-          );
-          expect(
-            (error as AdminPasswordInvalidException).getResponse(),
-          ).toEqual({
-            statusCode: HttpStatus.FORBIDDEN,
-            code: ADMIN_PASSWORD_INVALID,
-            message: 'The administrator password is not valid',
-            error: 'Forbidden',
-          });
-
-          expect(lockQueries).toEqual([]);
-          expectNothingChanged(before);
-          expect(
-            revocation.isAdmissible(TECHNICIAN, technician.id, stamp),
-          ).toBe(true);
-
-          // Queda constancia de quien y sobre quien; nada de la contrasena.
-          expect(logged()).toContain(admin.id);
-          expect(logged()).toContain(technician.id);
-          expect(logged()).not.toContain(wrong);
-        },
+    it('cuenta inexistente: 404 y nada cambia', async () => {
+      const before = new Map(
+        [...users].map(([id, row]) => [id, { ...row } as User]),
       );
-
-      it('se comprueba antes que la existencia de la cuenta: con una equivocada, un id inexistente tambien es 403', async () => {
-        await expect(
-          service.changePassword(randomUUID(), dto('Otra12345'), actor()),
-        ).rejects.toBeInstanceOf(AdminPasswordInvalidException);
-        expect(lockQueries).toEqual([]);
-      });
-    });
-
-    it('cuenta inexistente: 404, con la contrasena del admin correcta, y nada cambia', async () => {
-      const before = snapshot();
 
       await expect(
         service.changePassword(randomUUID(), dto(), actor()),
       ).rejects.toBeInstanceOf(NotFoundException);
 
-      expectNothingChanged(before);
+      expect(users).toEqual(before);
+      expect(updates).toEqual([]);
+      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+      expect(order).toEqual([]);
     });
 
-    describe('el admin que actua sigue autorizado', () => {
+    describe('el admin que actua se relee con su fila bloqueada', () => {
       it.each([
         [
-          'desactivado',
+          'desactivado entre su autenticacion y el lock',
           (row: User) => (row.isActive = false),
           UnauthorizedException,
         ],
         [
-          'con otra generacion de token (su contrasena cambio, o se reactivo)',
+          'con un token de una generacion anterior (su contrasena cambio, o se reactivo)',
           (row: User) => (row.tokenVersion += 1),
           UnauthorizedException,
         ],
@@ -763,70 +646,31 @@ describe('UserAdministrationService', () => {
           (row: User) => (row.roles = [ValidRoles.tecnico]),
           ForbiddenException,
         ],
-      ])(
-        '%s antes de la comprobacion: rechazado sin mirar la contrasena',
-        async (_label, change, expected) => {
-          change(users.get(admin.id) as User);
-          const before = snapshot();
+      ])('%s: rechazado y nada cambia', async (_label, change, expected) => {
+        // `actor()` es lo que vio la estrategia JWT; la fila ya cambio.
+        const seenByStrategy = actor();
+        change(users.get(admin.id) as User);
+        const before = { ...(users.get(technician.id) as User) };
 
-          await expect(
-            service.changePassword(technician.id, dto(), actor()),
-          ).rejects.toBeInstanceOf(expected);
+        await expect(
+          service.changePassword(technician.id, dto(), seenByStrategy),
+        ).rejects.toBeInstanceOf(expected);
 
-          expect(lockQueries).toEqual([]);
-          expectNothingChanged(before);
-        },
-      );
-
-      it.each([
-        [
-          'desactivado',
-          (row: User) => (row.isActive = false),
-          UnauthorizedException,
-        ],
-        [
-          'con otra generacion de token (otro admin le cambio la contrasena)',
-          (row: User) => {
-            row.password = hashPassword('OtraDistinta1');
-            row.tokenVersion += 1;
-          },
-          UnauthorizedException,
-        ],
-        [
-          'sin rol admin',
-          (row: User) => (row.roles = [ValidRoles.tecnico]),
-          ForbiddenException,
-        ],
-      ])(
-        '%s entre la comprobacion y el lock: lo ve la transaccion y nada cambia',
-        async (_label, change, expected) => {
-          // La comprobacion lee la fila buena; justo despues se confirma el
-          // cambio, antes de que la transaccion la bloquee.
-          findOne.mockImplementationOnce(async (options: never) => {
-            const row = await readAccount(options);
-            change(users.get(admin.id) as User);
-            return row;
-          });
-          const before = { ...(users.get(technician.id) as User) };
-
-          await expect(
-            service.changePassword(technician.id, dto(), actor()),
-          ).rejects.toBeInstanceOf(expected);
-
-          expect(lockQueries).toHaveLength(1);
-          expect(users.get(technician.id)).toEqual(before);
-          expect(updates).toEqual([]);
-          expect(order).toEqual([]);
-        },
-      );
+        expect(lockQueries).toHaveLength(1);
+        expect(users.get(technician.id)).toEqual(before);
+        expect(updates).toEqual([]);
+        expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+        expect(order).toEqual([]);
+      });
 
       it('cuenta del admin borrada: 401', async () => {
+        const seenByStrategy = actor();
         users.delete(admin.id);
 
         await expect(
-          service.changePassword(technician.id, dto(), actor()),
+          service.changePassword(technician.id, dto(), seenByStrategy),
         ).rejects.toBeInstanceOf(UnauthorizedException);
-        expect(lockQueries).toEqual([]);
+        expect(updates).toEqual([]);
       });
     });
 
@@ -886,18 +730,12 @@ describe('UserAdministrationService', () => {
       closeLiveSessionsWithin.mockResolvedValue([liveSession(technician.id)]);
 
       await service.changePassword(technician.id, dto(), actor());
-      await service
-        .changePassword(technician.id, dto('Otra12345'), actor())
-        .catch(() => undefined);
 
       const output = logged();
       expect(output).toContain(technician.id);
       expect(output).toContain(admin.id);
       for (const secret of [
         NEW_PASSWORD,
-        ADMIN_PASSWORD,
-        'Otra12345',
-        adminHash,
         (users.get(technician.id) as User).password,
         '$2b$',
         technician.email,

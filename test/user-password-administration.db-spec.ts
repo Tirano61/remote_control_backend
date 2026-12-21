@@ -8,10 +8,7 @@ import { User } from '../src/auth/entities/user.entity';
 import { ValidRoles } from '../src/auth/interfaces/valid-roles';
 import { hashPassword } from '../src/auth/password';
 import { USER_PASSWORD_CHANGE_RATE_LIMIT } from '../src/auth/users/user-administration.controller';
-import {
-  ADMIN_PASSWORD_INVALID,
-  USER_REVOCATION_INCOMPLETE,
-} from '../src/auth/users/user-administration.errors';
+import { USER_REVOCATION_INCOMPLETE } from '../src/auth/users/user-administration.errors';
 import { AUTH_RATE_LIMITED } from '../src/common/client-rate-limit';
 import { SafeConsoleLogger } from '../src/common/safe-console.logger';
 import { RemoteSession } from '../src/remote-sessions/entities/remote-session.entity';
@@ -196,10 +193,10 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
   };
 
   /** Body valido con una contrasena nueva, que queda registrada como secreto. */
-  const bodyFor = (actor: Account, newPassword = strongPassword()) => {
+  const newBody = (newPassword = strongPassword()) => {
     secrets.add(newPassword);
 
-    return { newPassword, adminPassword: actor.password };
+    return { newPassword };
   };
 
   /**
@@ -436,7 +433,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const admin = await seedAccount([ValidRoles.admin]);
       const technician = await seedAccount();
       const before = await accountRow(technician.user.id);
-      const body = bodyFor(admin);
+      const body = newBody();
 
       const response = await changePassword(
         admin.token,
@@ -468,7 +465,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const admin = await seedAccount([ValidRoles.admin]);
       const other = await seedAccount([ValidRoles.admin]);
       const before = await accountRow(other.user.id);
-      const body = bodyFor(admin);
+      const body = newBody();
 
       expect(
         (await changePassword(admin.token, other.user.id, body)).status,
@@ -490,7 +487,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const admin = await seedAccount([ValidRoles.admin]);
       const socket = await connectedTechnician(admin.token);
       const before = await accountRow(admin.user.id);
-      const body = bodyFor(admin);
+      const body = newBody();
 
       const response = await changePassword(admin.token, admin.user.id, body);
 
@@ -507,8 +504,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
 
       // Repetir con el token anterior ya no se puede.
       expect(
-        (await changePassword(admin.token, admin.user.id, bodyFor(admin)))
-          .status,
+        (await changePassword(admin.token, admin.user.id, newBody())).status,
       ).toBe(401);
 
       const fresh = await loginToken(admin.email, body.newPassword);
@@ -527,7 +523,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       ).toBe(200);
       const before = await accountRow(technician.user.id);
       expect(before.isActive).toBe(false);
-      const body = bodyFor(admin);
+      const body = newBody();
 
       expect(
         (await changePassword(admin.token, technician.user.id, body)).status,
@@ -552,7 +548,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const admin = await seedAccount([ValidRoles.admin]);
       const sales = await seedAccount([ValidRoles.sales, ValidRoles.user]);
       const before = await accountRow(sales.user.id);
-      const body = bodyFor(admin);
+      const body = newBody();
 
       expect(
         (await changePassword(admin.token, sales.user.id, body)).status,
@@ -582,8 +578,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
 
       for (const id of [target.user.id, admin.user.id, technician.user.id])
         expect(
-          (await changePassword(technician.token, id, bodyFor(technician)))
-            .status,
+          (await changePassword(technician.token, id, newBody())).status,
         ).toBe(403);
 
       await expectUntouched(target, before);
@@ -596,8 +591,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const other = await seedAccount([ValidRoles.sales, ValidRoles.user]);
 
       expect(
-        (await changePassword(other.token, target.user.id, bodyFor(other)))
-          .status,
+        (await changePassword(other.token, target.user.id, newBody())).status,
       ).toBe(403);
       await expectUntouched(target, before);
     });
@@ -605,7 +599,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
     it('F: sin autenticacion, o con un token que no vale: 401', async () => {
       for (const token of [null, 'x', `${admin.token}x`])
         expect(
-          (await changePassword(token, target.user.id, bodyFor(admin))).status,
+          (await changePassword(token, target.user.id, newBody())).status,
         ).toBe(401);
 
       await expectUntouched(target, before);
@@ -617,52 +611,47 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       secrets.add(tablet.deviceSecret);
 
       expect(
-        (await changePassword(tablet.token, target.user.id, bodyFor(admin)))
-          .status,
+        (await changePassword(tablet.token, target.user.id, newBody())).status,
       ).toBe(401);
       await expectUntouched(target, before);
     });
 
     it('H: usuario inexistente: 404; un id que no es UUID: 400', async () => {
       expect(
-        (await changePassword(admin.token, randomUUID(), bodyFor(admin)))
-          .status,
+        (await changePassword(admin.token, randomUUID(), newBody())).status,
       ).toBe(404);
       expect(
-        (await changePassword(admin.token, 'no-es-un-uuid', bodyFor(admin)))
-          .status,
+        (await changePassword(admin.token, 'no-es-un-uuid', newBody())).status,
       ).toBe(400);
       expect((await checkStatus(admin.token)).status).toBe(200);
     });
 
-    it('I: contrasena del admin incorrecta: 403 ADMIN_PASSWORD_INVALID; la cuenta, sus sockets y la sesion del admin siguen igual', async () => {
+    it('I: ya no se pide la contrasena del admin: adminPassword es un campo desconocido (400); la cuenta, sus sockets y la sesion del admin siguen igual', async () => {
       const socket = await connectedTechnician(target.token);
 
-      for (const adminPassword of ['Incorrecta123', target.password, 'a']) {
+      for (const extra of [
+        { adminPassword: admin.password },
+        { adminPassword: 'Incorrecta123' },
+        { currentPassword: target.password },
+      ]) {
         const response = await changePassword(admin.token, target.user.id, {
-          newPassword: strongPassword(),
-          adminPassword,
+          ...newBody(),
+          ...extra,
         });
 
-        expect(response.status).toBe(403);
-        expect(response.body).toEqual({
-          statusCode: 403,
-          code: ADMIN_PASSWORD_INVALID,
-          message: 'The administrator password is not valid',
-          error: 'Forbidden',
-        });
+        expect(response.status).toBe(400);
+        expect(response.body).not.toHaveProperty('code');
       }
 
       await settle();
       await expectUntouched(target, before);
       expect(socket.client.connected).toBe(true);
       expect((await login(target.email, target.password)).status).toBe(200);
-      // La sesion del admin no termina por equivocarse.
       expect((await checkStatus(admin.token)).status).toBe(200);
     });
 
     it('J: contrasena nueva invalida, o cuerpo invalido: 400', async () => {
-      const valid = bodyFor(admin);
+      const valid = newBody();
 
       for (const body of [
         { ...valid, newPassword: 'Corta1234' },
@@ -671,9 +660,8 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
         { ...valid, newPassword: 'SINMINUSCULA123' },
         { ...valid, newPassword: 'SinNumeroNiSimbolo' },
         { ...valid, newPassword: 12345678901 },
-        { newPassword: valid.newPassword },
-        { adminPassword: valid.adminPassword },
-        { ...valid, adminPassword: '' },
+        {},
+        { ...valid, adminPassword: admin.password },
         { ...valid, email: 'otro@test.local' },
         { ...valid, roles: [ValidRoles.admin] },
         { ...valid, isActive: false },
@@ -703,7 +691,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const second = await loginToken(technician.email, technician.password);
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
 
@@ -723,7 +711,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
         await connectedTechnician(technician.token),
         await connectedTechnician(technician.token),
       ];
-      const body = bodyFor(admin);
+      const body = newBody();
 
       expect(
         (await changePassword(admin.token, technician.user.id, body)).status,
@@ -742,7 +730,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const admin = await seedAccount([ValidRoles.admin]);
       const technician = await seedAccount();
       const live = await liveAssistance(technician, { active: true });
-      const body = bodyFor(admin);
+      const body = newBody();
 
       expect(
         (await changePassword(admin.token, technician.user.id, body)).status,
@@ -814,7 +802,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const untouched = await liveAssistance(other, { active: true });
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
 
@@ -840,7 +828,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const adminBefore = await accountRow(admin.user.id);
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
 
@@ -873,8 +861,8 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const second = await seedAccount([ValidRoles.admin]);
       const technician = await seedAccount();
       const before = await accountRow(technician.user.id);
-      const firstBody = bodyFor(first);
-      const secondBody = bodyFor(second);
+      const firstBody = newBody();
+      const secondBody = newBody();
 
       const parked = await park('password');
       const firstChange = changePassword(
@@ -911,8 +899,8 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const a = await seedAccount([ValidRoles.admin]);
       const b = await seedAccount([ValidRoles.admin]);
       const aBefore = await accountRow(a.user.id);
-      const toB = bodyFor(a);
-      const toA = bodyFor(b);
+      const toB = newBody();
+      const toA = newBody();
 
       const parked = await park('password');
       const first = changePassword(a.token, b.user.id, toB);
@@ -944,11 +932,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const deactivation = patchUser(other.token, actor.user.id, false);
       await lockWaiters(1);
 
-      const change = changePassword(
-        actor.token,
-        target.user.id,
-        bodyFor(actor),
-      );
+      const change = changePassword(actor.token, target.user.id, newBody());
       await lockWaiters(2);
 
       await parked.release();
@@ -961,25 +945,19 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       expect(socket.client.connected).toBe(true);
     });
 
-    it('T: el admin pierde el rol entre su comprobacion y el lock: 403 y la cuenta no cambia', async () => {
+    it('T: el admin pierde el rol despues de que la estrategia JWT lo leyera y antes del lock: 403 y la cuenta no cambia', async () => {
       const actor = await seedAccount([ValidRoles.admin]);
       const target = await seedAccount();
       const before = await accountRow(target.user.id);
 
-      // La lectura de la comprobacion previa (con el hash del admin).
+      // La lectura del admin que hace la estrategia JWT: ya vio el rol `admin`,
+      // asi que los guards lo dejaran pasar.
       const hold = holdUserRead(
-        'findOne',
-        (options) =>
-          (options as FindOneOptions<User>).select !== undefined &&
-          ((options as FindOneOptions<User>).where as FindOptionsWhere<User>)
-            ?.id === actor.user.id,
+        'findOneBy',
+        (options) => (options as FindOptionsWhere<User>).id === actor.user.id,
       );
 
-      const change = changePassword(
-        actor.token,
-        target.user.id,
-        bodyFor(actor),
-      );
+      const change = changePassword(actor.token, target.user.id, newBody());
       await hold.reached;
 
       // Fuera del backend (no hay endpoint para roles): se confirma antes de
@@ -998,7 +976,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const actor = await seedAccount([ValidRoles.admin]);
       const target = await seedAccount();
       const before = await accountRow(target.user.id);
-      const own = bodyFor(actor);
+      const own = newBody();
 
       const parked = await park('password');
       const ownChange = changePassword(actor.token, actor.user.id, own);
@@ -1007,7 +985,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const otherChange = changePassword(
         actor.token,
         target.user.id,
-        bodyFor(actor),
+        newBody(),
       );
       await lockWaiters(2);
 
@@ -1032,7 +1010,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       await hold.reached;
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
       hold.release();
@@ -1063,7 +1041,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       await hold.reached;
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
       hold.release();
@@ -1089,7 +1067,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       await hold.reached;
 
       expect(
-        (await changePassword(admin.token, technician.user.id, bodyFor(admin)))
+        (await changePassword(admin.token, technician.user.id, newBody()))
           .status,
       ).toBe(204);
       hold.release();
@@ -1114,11 +1092,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       );
 
       const parked = await park('password');
-      const change = changePassword(
-        admin.token,
-        technician.user.id,
-        bodyFor(admin),
-      );
+      const change = changePassword(admin.token, technician.user.id, newBody());
       await lockWaiters(1);
 
       const creation = request(rc.http)
@@ -1146,29 +1120,28 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
   describe('R: limite de intentos', () => {
     const { capacity } = USER_PASSWORD_CHANGE_RATE_LIMIT;
 
-    it('10 intentos seguidos desde una direccion; despues 429 AUTH_RATE_LIMITED sin comprobar nada, aunque la contrasena sea buena; otra direccion sigue', async () => {
+    it('10 peticiones seguidas desde una direccion (tambien las 400); despues 429 AUTH_RATE_LIMITED sin cambiar nada, aunque el body sea valido; otra direccion sigue', async () => {
       const admin = await seedAccount([ValidRoles.admin]);
       const target = await seedAccount();
       const before = await accountRow(target.user.id);
       const ip = '203.0.113.151';
 
-      for (let i = 0; i < capacity; i++) {
-        const response = await changePassword(
-          admin.token,
-          target.user.id,
-          { newPassword: strongPassword(), adminPassword: `Mala-${i}Clave` },
-          ip,
-        );
-        expect([response.status, response.body]).toEqual([
-          403,
-          expect.objectContaining({ code: ADMIN_PASSWORD_INVALID }),
-        ]);
-      }
+      for (let i = 0; i < capacity; i++)
+        expect(
+          (
+            await changePassword(
+              admin.token,
+              target.user.id,
+              { newPassword: `corta${i}` },
+              ip,
+            )
+          ).status,
+        ).toBe(400);
 
       const limited = await changePassword(
         admin.token,
         target.user.id,
-        bodyFor(admin),
+        newBody(),
         ip,
       );
       expect(limited.status).toBe(429);
@@ -1182,7 +1155,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       ).toBeGreaterThanOrEqual(1);
       await expectUntouched(target, before);
 
-      const body = bodyFor(admin);
+      const body = newBody();
       expect(
         (
           await changePassword(
@@ -1203,30 +1176,18 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
 
       for (let i = 0; i < capacity * 2; i++) {
         expect(
-          (await changePassword(null, technician.user.id, bodyFor(admin), ip))
+          (await changePassword(null, technician.user.id, newBody(), ip))
             .status,
         ).toBe(401);
         expect(
-          (
-            await changePassword(
-              technician.token,
-              admin.user.id,
-              bodyFor(technician),
-              ip,
-            )
-          ).status,
+          (await changePassword(technician.token, admin.user.id, newBody(), ip))
+            .status,
         ).toBe(403);
       }
 
       expect(
-        (
-          await changePassword(
-            admin.token,
-            technician.user.id,
-            bodyFor(admin),
-            ip,
-          )
-        ).status,
+        (await changePassword(admin.token, technician.user.id, newBody(), ip))
+          .status,
       ).toBe(204);
     });
   });
@@ -1262,7 +1223,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       const response = await changePassword(
         admin.token,
         technician.user.id,
-        bodyFor(admin),
+        newBody(),
       );
 
       expect(response.status).toBe(500);
@@ -1300,7 +1261,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
         unsubscribe();
       });
 
-      const body = bodyFor(admin);
+      const body = newBody();
       const response = await changePassword(
         admin.token,
         technician.user.id,
@@ -1314,7 +1275,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       expect(await socket.disconnected).toBe('io server disconnect');
 
       failing = false;
-      const again = bodyFor(admin);
+      const again = newBody();
 
       expect(
         (await changePassword(admin.token, technician.user.id, again)).status,
@@ -1330,15 +1291,15 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
   // ---------------------------------------------------------------------------
 
   describe('S: logs y respuestas', () => {
-    it('cada cambio queda en el log con quien, sobre quien y cuando; los intentos fallidos tambien', async () => {
+    it('cada cambio queda en el log con quien, sobre quien y cuando; un 400 no deja nada', async () => {
       const admin = await seedAccount([ValidRoles.admin]);
       const technician = await seedAccount();
 
       await changePassword(admin.token, technician.user.id, {
-        newPassword: strongPassword(),
-        adminPassword: 'Incorrecta123',
+        ...newBody(),
+        adminPassword: admin.password,
       });
-      await changePassword(admin.token, technician.user.id, bodyFor(admin));
+      await changePassword(admin.token, technician.user.id, newBody());
 
       const audit = recorder.lines.filter(
         (line) =>
@@ -1346,9 +1307,6 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       );
 
       expect(audit).toEqual([
-        expect.stringMatching(
-          /^warn \[UserAdministrationService\] Admin .* failed the administrator password check/,
-        ),
         expect.stringMatching(
           /^warn \[UserAdministrationService\] Password of user .* changed by admin .*: previous tokens invalidated, 0 live remote session\(s\) closed by SYSTEM; realtime access revoked$/,
         ),
@@ -1371,7 +1329,7 @@ describe('cambio administrativo de contrasenas (PostgreSQL + Socket.IO)', () => 
       // Control: hubo de todo.
       expect(responses.length).toBeGreaterThan(50);
       expect(logged).toContain('changed by admin');
-      expect(logged).toContain('failed the administrator password check');
+      expect(logged).toContain('fallo provocado por la prueba');
       expect(secrets.size).toBeGreaterThan(50);
 
       for (const secret of secrets) {

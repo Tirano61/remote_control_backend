@@ -154,9 +154,9 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 account, the admin's own and inactive ones included.
 [ENDPOINTS.md](ENDPOINTS.md#patch-authusersidpassword).
 
-* **The token is not enough.** The request carries the admin's current password, checked
-  before anything is locked or written. A wrong one is `403 ADMIN_PASSWORD_INVALID`, not
-  `401`, so a typo does not sign the admin out.
+* **The admin token is enough.** The body carries only `newPassword`; neither the
+  account's previous password nor the admin's own is asked for, and sending
+  `adminPassword` is a `400` like any unknown property. See the accepted risks.
 * **It is a revocation.** In one transaction the hash is replaced, the token generation
   advanced and the live sessions of the account closed with `SYSTEM`; after the commit,
   the same barrier as a deactivation closes its sockets and refuses handshakes and
@@ -168,9 +168,9 @@ account, the admin's own and inactive ones included.
   the commit returns a token that is already invalid.
 * **Same hash as everywhere.** `hashPassword` (bcrypt, cost 10): what the login checks.
 * **Nothing in the logs.** Who, on whom and when (ids and the logger's time), for every
-  change and every wrong admin password. Never the body, a password, a hash, an email or
-  a token: `test/user-password-administration.db-spec.ts` records everything the backend
-  logs while it runs and searches it for them.
+  change. Never the body, a password, a hash, an email or a token:
+  `test/user-password-administration.db-spec.ts` records everything the backend logs
+  while it runs and searches it for them.
 * **Attempts.** Those of `POST /auth/login`, per address, counted only for authenticated
   admins.
 * **No schema change.** It uses the `password` and `tokenVersion` columns that already
@@ -279,7 +279,7 @@ These are not in the code.
 | Risk | Why it is accepted, and what would change it |
 |---|---|
 | Guessing a password from many addresses at once | The limit is per address. Blocking the account would let anybody lock out an administrator. Long passwords are the defence: the minimum is 6 characters (10 for a password set by an administrator since Prompt 51), and raising it to 12 for new accounts is recommended |
-| With an admin token, its password can also be guessed at `PATCH /auth/users/:id/password` | Same limit as the login, with its own count: from one address, 10 per minute there and 10 at the login. Whoever holds an admin token can already create accounts, administrators included, without any password: asking for it again only protects this operation. Asking for it in every administrative operation would be a change of contract |
+| An admin token alone sets the password of any account, other administrators included | Decided in Prompt 51: the admin's own password is not asked for again. Whoever holds an admin token can already create accounts, administrators included, and deactivate others. A stolen token used this way locks the owners out (their sessions end at once, which they notice), it is logged with the ids, and 10 changes in a row and then 10 per minute per address are allowed. Access comes back with another administrator or `npm run reset:admin-password` |
 | A technician cannot change their own password | There is no self-service operation. An administrator sets a new one (`PATCH /auth/users/:id/password`), which also signs out whoever was using the old one |
 | A user token renews without limit | It ends by deactivating the account or by an administrator setting a new password (`PATCH /auth/users/:id/password`, or the console reset). A maximum session age would be a change of contract |
 | Any technician sees every tablet and every request | It is the design: one team, all trusted. It would change with customers or groups. Managing and re-enrolling tablets is for administrators only since Prompt 50 |

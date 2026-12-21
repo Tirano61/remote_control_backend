@@ -258,11 +258,7 @@ describe('UserAdministrationController (HTTP)', () => {
 
   describe('PATCH /auth/users/:id/password', () => {
     const NEW_PASSWORD = 'NuevaClave2026';
-    const ADMIN_PASSWORD = 'Admin12345';
-    const valid = () => ({
-      newPassword: NEW_PASSWORD,
-      adminPassword: ADMIN_PASSWORD,
-    });
+    const valid = () => ({ newPassword: NEW_PASSWORD });
 
     /** Una direccion nueva en cada llamada: el limite se prueba aparte. */
     const anotherClient = () =>
@@ -328,7 +324,7 @@ describe('UserAdministrationController (HTTP)', () => {
     });
 
     it.each([
-      ['sin newPassword', { adminPassword: ADMIN_PASSWORD }],
+      ['sin newPassword', {}],
       ['newPassword null', { ...valid(), newPassword: null }],
       ['newPassword no es texto', { ...valid(), newPassword: 1234567890123 }],
       ['newPassword vacia', { ...valid(), newPassword: '' }],
@@ -349,15 +345,6 @@ describe('UserAdministrationController (HTTP)', () => {
         'newPassword sin numero ni simbolo',
         { ...valid(), newPassword: 'NuevaClaveSinNumero' },
       ],
-      ['sin adminPassword', { newPassword: NEW_PASSWORD }],
-      ['adminPassword null', { ...valid(), adminPassword: null }],
-      ['adminPassword vacia', { ...valid(), adminPassword: '' }],
-      ['adminPassword no es texto', { ...valid(), adminPassword: 12345 }],
-      [
-        'adminPassword de 51 caracteres',
-        { ...valid(), adminPassword: `Ab1${'x'.repeat(48)}` },
-      ],
-      ['cuerpo vacio', {}],
     ])('%s responde 400', async (_label, body) => {
       const response = await patchPassword(
         technician.id,
@@ -367,7 +354,6 @@ describe('UserAdministrationController (HTTP)', () => {
 
       // El error dice que regla fallo, nunca el valor recibido.
       expect(JSON.stringify(response.body)).not.toContain(NEW_PASSWORD);
-      expect(JSON.stringify(response.body)).not.toContain(ADMIN_PASSWORD);
       expect(changePassword).not.toHaveBeenCalled();
     });
 
@@ -396,12 +382,6 @@ describe('UserAdministrationController (HTTP)', () => {
         'newPassword con simbolo y sin numero',
         { ...valid(), newPassword: 'Nueva-Clave' },
       ],
-      // Sin reglas de formato: una que no las cumple no es la del admin, y lo
-      // dice el servicio con el mismo 403 que cualquier otra equivocada.
-      [
-        'adminPassword sin formato de contrasena',
-        { ...valid(), adminPassword: 'a' },
-      ],
     ])('%s se acepta', async (_label, body) => {
       await patchPassword(technician.id, 'admin-token', body).expect(204);
 
@@ -409,6 +389,8 @@ describe('UserAdministrationController (HTTP)', () => {
     });
 
     it.each([
+      // Ya no se pide la contrasena del admin: enviarla es un campo mas.
+      ['adminPassword', { adminPassword: 'Admin12345' }],
       ['email', { email: 'otro@acme.com' }],
       ['fullName', { fullName: 'Otro nombre' }],
       ['roles', { roles: [ValidRoles.admin] }],

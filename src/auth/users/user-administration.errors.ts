@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  ForbiddenException,
   HttpStatus,
   InternalServerErrorException,
 } from '@nestjs/common';
@@ -26,16 +25,6 @@ export const USER_SELF_DEACTIVATION = 'USER_SELF_DEACTIVATION';
 export const USER_REVOCATION_INCOMPLETE = 'USER_REVOCATION_INCOMPLETE';
 
 /**
- * `adminPassword` no es la contrasena actual del administrador que hace la
- * peticion. No se cambio nada.
- *
- * `403` y no `401`: el token sigue valido y la sesion del administrador no
- * termina. Un `401` haria que el cliente lo enviara al login por equivocarse
- * al escribir su contrasena.
- */
-export const ADMIN_PASSWORD_INVALID = 'ADMIN_PASSWORD_INVALID';
-
-/**
  * Nadie desactiva su propia cuenta por esta via.
  *
  * Ademas de evitar que un administrador se deje fuera por accidente, es lo que
@@ -50,18 +39,6 @@ export class UserSelfDeactivationException extends ConflictException {
       code: USER_SELF_DEACTIVATION,
       message: 'An administrator cannot deactivate their own account',
       error: 'Conflict',
-    });
-  }
-}
-
-/** Ver `ADMIN_PASSWORD_INVALID`. El mensaje no dice nada de la contrasena. */
-export class AdminPasswordInvalidException extends ForbiddenException {
-  constructor() {
-    super({
-      statusCode: HttpStatus.FORBIDDEN,
-      code: ADMIN_PASSWORD_INVALID,
-      message: 'The administrator password is not valid',
-      error: 'Forbidden',
     });
   }
 }

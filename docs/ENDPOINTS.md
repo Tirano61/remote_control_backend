@@ -140,9 +140,6 @@ A global `ValidationPipe` runs with `whitelist: true` and
 400 — Request body/params failed validation, or a malformed UUID was sent.
 401 — Missing, malformed, expired or rejected token; or invalid credentials.
 403 — Authenticated, but the user does not hold one of the required roles.
-      A 403 that carries a `code` is explained by that code, not by a missing
-      role (see Application error codes). ADMIN_PASSWORD_INVALID in particular
-      never means that the caller lost a role or its session.
 404 — The resource does not exist, or it exists but does not belong to the
       caller. Both cases answer the same on purpose: knowing a valid UUID
       must not confirm that somebody else's resource exists.
@@ -178,7 +175,6 @@ USER_EMAIL_TAKEN             400     POST /auth/register
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
                                      PATCH /auth/users/:id/password
-ADMIN_PASSWORD_INVALID       403     PATCH /auth/users/:id/password
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
@@ -194,8 +190,7 @@ other error response has no `code` field. `AUTH_RATE_LIMITED` is explained in
 `USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
 [PATCH /auth/users/:id](#patch-authusersid);
-`ADMIN_PASSWORD_INVALID`, and what `AUTH_RATE_LIMITED` and
-`USER_REVOCATION_INCOMPLETE` mean there, in
+what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
 [PATCH /auth/users/:id/password](#patch-authusersidpassword);
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
@@ -256,8 +251,7 @@ the credentials, and it never replaces `DEVICE_CREDENTIAL_REJECTED`.
 There is no `Retry-After` header. Waiting is enough, there is nothing to unlock. The
 count lives in memory: restarting the backend clears it.
 
-One authenticated endpoint also checks a secret, the administrator's own password,
-and has the same limit and the same `429` body:
+One authenticated endpoint has the same limit and the same `429` body:
 
 ```text
 PATCH /auth/users/:id/password    10 attempts in a row, then 10 per minute
@@ -773,9 +767,9 @@ User JWT — role: `admin`.
 
 Description:
 Sets a new password for a user account: a technician, another administrator, the
-calling administrator's own account, or an inactive account. The administrator
-confirms the operation with **their own current password**. The account's
-previous password is not needed.
+calling administrator's own account, or an inactive account. The admin token is
+all it takes: neither the account's previous password nor the administrator's own
+password is asked for.
 
 It is also a **revocation**, like a deactivation: when the request answers `204`,
 everything the account obtained with the previous password (tokens, sockets, its
@@ -795,30 +789,25 @@ Request:
 
 ```json
 {
-  "newPassword": "NuevaClave2026",
-  "adminPassword": "<current password of the calling admin>"
+  "newPassword": "NuevaClave2026"
 }
 ```
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
 | `newPassword` | string | yes | 10–50 chars, must contain an uppercase letter, a lowercase letter, and a digit or symbol |
-| `adminPassword` | string | yes | the **current** password of the admin who sends the request. Not empty, at most 50 chars, no format rules |
 
 `newPassword` follows the pattern of `POST /auth/register` and `POST /auth/login`,
 with a minimum of 10 characters instead of 6. That minimum applies to this endpoint
 only: register and login still take 6 to 50, so an account whose current password
 is shorter keeps logging in. A password set here always satisfies the login rules.
 
-`adminPassword` has no format rules on purpose: a value that could not be a valid
-password cannot be the admin's, and it answers the same
-`403 ADMIN_PASSWORD_INVALID` as any other wrong password, not a `400`.
-
-No other property is accepted. `email`, `roles`, `isActive`, `password`,
-`currentPassword`, an actor or user id... fail the whole request with `400`
-(`forbidNonWhitelisted`), and so does a body that is not a JSON object. The
-administrator is always the owner of the token, and the account is always the one
-in the path.
+`newPassword` is the only property accepted. Any other one fails the whole request
+with `400` (`forbidNonWhitelisted`), and so does a body that is not a JSON object.
+That includes `adminPassword` and `currentPassword`: no password other than the new
+one is sent. The same for `email`, `roles`, `isActive`, `password` or an actor or
+user id. The administrator is always the owner of the token, and the account is
+always the one in the path.
 
 Response 204:
 No body. No token, no password, no hash and no account data.
@@ -828,20 +817,18 @@ Errors, in the order they are checked:
 ```text
 401 — Not authenticated: token missing, invalid, expired or superseded. A
       Device JWT is never accepted here.
-403 — Without a code: authenticated without the admin role (tecnico, sales,
-      user).
-429 — code AUTH_RATE_LIMITED: too many attempts from this address. adminPassword
-      was not checked and nothing was changed. See "Attempts" below.
-400 — Validation failed (a field missing, of the wrong type or out of range; any
-      other property; a body that is not a JSON object), or id is not a valid
-      UUID. The `message` array names the rules, never the values sent.
+403 — Authenticated without the admin role (tecnico, sales, user).
+429 — code AUTH_RATE_LIMITED: too many requests from this address. Nothing was
+      changed. See "Attempts" below.
+400 — Validation failed (newPassword missing, of the wrong type or out of range;
+      any other property, adminPassword included; a body that is not a JSON
+      object), or id is not a valid UUID. The `message` array names the rules,
+      never the values sent.
+404 — User not found.
 401 — The calling admin was deactivated, or its token superseded (its own
       password changed, for example), while the request was being processed.
-403 — Without a code: the calling admin lost the admin role while the request
-      was being processed.
-403 — code ADMIN_PASSWORD_INVALID: adminPassword is not the current password of
-      the calling admin. Nothing was changed, and the admin's session is intact.
-404 — User not found. Checked only after adminPassword.
+403 — The calling admin lost the admin role while the request was being
+      processed.
 500 — The database failed: nothing was applied (password, tokens, sessions and
       sockets are as they were). Retrying is safe.
 500 — code USER_REVOCATION_INCOMPLETE: the new password WAS saved, and the
@@ -849,37 +836,22 @@ Errors, in the order they are checked:
       realtime revocation failed. Repeat the request (see Notes).
 ```
 
-The two `401`/`403` lines in the middle are the checks of the first two repeated
-against the database, at the moment of the change: an admin deactivated, demoted or
-signed out by another request in the meantime cannot complete it.
-
-```json
-{
-  "statusCode": 403,
-  "code": "ADMIN_PASSWORD_INVALID",
-  "message": "The administrator password is not valid",
-  "error": "Forbidden"
-}
-```
-
-`ADMIN_PASSWORD_INVALID` is a `403` and not a `401` on purpose: the admin's token
-is still valid. Mistyping their own password must not sign them out, and it does
-not mean they lost the `admin` role.
+The last `401`/`403` are the first two checks repeated against the database at the
+moment of the change: an admin deactivated, demoted or signed out by another request
+in the meantime cannot complete it.
 
 Notes:
 A `204` is only sent when all of this is done, in this order:
 
-1. Before locking anything, the calling admin is read again (still active, still
-   `admin`, same token generation) and `adminPassword` is checked against their
-   current password. A wrong password stops here.
-2. In ONE transaction: the account row and the calling admin's row are locked
+1. In ONE transaction: the account row and the calling admin's row are locked
    (the same lock as `PATCH /auth/users/:id`), the admin is checked again with
-   its row locked, the new password is stored (bcrypt, the format every password
-   uses, so `POST /auth/login` accepts it), the account's token generation is
-   advanced, and every live remote session of the account as a technician
-   (`CONNECTING` or `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support
-   request becomes `COMPLETED`. Either all of that commits or nothing does.
-3. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to
+   its row locked (still active, still `admin`, same token generation), the new
+   password is stored (bcrypt, the format every password uses, so
+   `POST /auth/login` accepts it), the account's token generation is advanced,
+   and every live remote session of the account as a technician (`CONNECTING` or
+   `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support request becomes
+   `COMPLETED`. Either all of that commits or nothing does.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to
    both sides of each closed session, and then every open `/technicians` socket
    of the account is **force-closed**. Handshakes, joins and signaling messages
    that were already in flight are refused. See "Password change" in
@@ -923,7 +895,8 @@ admin, an inactive account                  204: still inactive; login answers 4
                                             until it is reactivated, then the new
                                             password works and the previous does not
 tecnico, sales or user calls the endpoint   403
-wrong adminPassword                         403 ADMIN_PASSWORD_INVALID, nothing changes
+body with adminPassword (or any other       400, nothing changes
+property besides newPassword)
 newPassword equal to the current password   204: it is stored again and the
                                             revocation is applied all the same
 ```
@@ -944,20 +917,20 @@ Concurrency:
   the same row; both apply, in the order they commit.
 
 Attempts:
-10 in a row and then 10 per minute, per source address: the limit of
-`POST /auth/login`, so guessing an admin password here is no faster than there.
-They are counted once the token and the `admin` role have been accepted. Requests
-answered `401`, or `403` without a code, by those first checks do not count;
-`400`, `403 ADMIN_PASSWORD_INVALID`, `404` and `204` do. Over the limit, the answer
-is `429` with `code: AUTH_RATE_LIMITED` and `retryAfterSeconds`, the body described
-in [Public endpoints and attempts](#public-endpoints-and-attempts): `adminPassword`
-is not checked and nothing changes.
+10 in a row and then 10 per minute, per source address, the same figures as
+`POST /auth/login`. Every change hashes a password and revokes an account, and an
+administrator never needs more. They are counted once the token and the `admin`
+role have been accepted: requests answered `401` or `403` by those first checks do
+not count; `400`, `404` and `204` do. Over the limit, the answer is `429` with
+`code: AUTH_RATE_LIMITED` and `retryAfterSeconds`, the body described in
+[Public endpoints and attempts](#public-endpoints-and-attempts), and nothing
+changes.
 
 After `500 USER_REVOCATION_INCOMPLETE`:
 repeating the request is safe. It stores the password again (the same or another)
 and applies the whole revocation again; tokens the account obtained in between are
 invalidated too. If the admin changed their own password, their token is already
-invalid: they log in with the new password and repeat with it as `adminPassword`.
+invalid: they log in with the new password and repeat.
 
 What `remote_control_web` should do with each answer:
 
@@ -967,9 +940,7 @@ What `remote_control_web` should do with each answer:
                                 Own account: drop the stored token, go to the login page.
 400                             show which field is wrong. Nothing changed.
 401                             the session is over, as on any endpoint.
-403 ADMIN_PASSWORD_INVALID      "wrong administrator password": keep the session and
-                                let the admin type it again. Not a lost role.
-403 without a code              a lost admin role, as on any administrative endpoint.
+403                             a lost admin role, as on any administrative endpoint.
 404                             the account no longer exists: reload the list.
 429 AUTH_RATE_LIMITED           wait retryAfterSeconds.
 500 USER_REVOCATION_INCOMPLETE  the password is changed; offer to repeat.
@@ -983,8 +954,7 @@ when no administrator can log in is still a console operation
 (`npm run reset:admin-password`).
 
 Every change is logged on the server with the time, the id of the account, the id of
-the admin and those of the closed sessions; every wrong `adminPassword` is logged
-with the ids of the admin and of the account. The request body is never logged, nor
+the admin and those of the closed sessions. The request body is never logged, nor
 any password, hash, email or token.
 
 ---
