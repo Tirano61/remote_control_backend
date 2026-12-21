@@ -148,6 +148,34 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 * **The list of users** reads five columns. The hash and `tokenVersion` do not leave
   PostgreSQL.
 
+### Password changes by an administrator (Prompt 51)
+
+`PATCH /auth/users/:id/password`, admin only: a new password (10–50 characters) for any
+account, the admin's own and inactive ones included.
+[ENDPOINTS.md](ENDPOINTS.md#patch-authusersidpassword).
+
+* **The token is not enough.** The request carries the admin's current password, checked
+  before anything is locked or written. A wrong one is `403 ADMIN_PASSWORD_INVALID`, not
+  `401`, so a typo does not sign the admin out.
+* **It is a revocation.** In one transaction the hash is replaced, the token generation
+  advanced and the live sessions of the account closed with `SYSTEM`; after the commit,
+  the same barrier as a deactivation closes its sockets and refuses handshakes and
+  signaling in flight. Whoever was using the old password loses REST, sockets and the
+  assistance before the `204`.
+* **Races.** The two account rows are locked in id order, like a deactivation, and the
+  admin is checked again with its row locked: an admin deactivated, demoted or signed out
+  in the middle cannot finish. A login or a `check-status` that read the account before
+  the commit returns a token that is already invalid.
+* **Same hash as everywhere.** `hashPassword` (bcrypt, cost 10): what the login checks.
+* **Nothing in the logs.** Who, on whom and when (ids and the logger's time), for every
+  change and every wrong admin password. Never the body, a password, a hash, an email or
+  a token: `test/user-password-administration.db-spec.ts` records everything the backend
+  logs while it runs and searches it for them.
+* **Attempts.** Those of `POST /auth/login`, per address, counted only for authenticated
+  admins.
+* **No schema change.** It uses the `password` and `tokenVersion` columns that already
+  existed.
+
 ---
 
 ## Socket.IO
@@ -168,6 +196,7 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 | | In a row | Then | Counted by |
 |---|---|---|---|
 | `POST /auth/login` | 10 | 10 per minute | source address |
+| `PATCH /auth/users/:id/password` | 10 | 10 per minute | source address, authenticated admins only |
 | `POST /device-enrollment/activate` | 10 | 10 per minute | source address, plus 5 failures per code |
 | `POST /device-auth/login` | 60 | 60 per minute | source address |
 | Signaling | 300 | 20 per second | device or technician |
@@ -249,11 +278,12 @@ These are not in the code.
 
 | Risk | Why it is accepted, and what would change it |
 |---|---|
-| Guessing a password from many addresses at once | The limit is per address. Blocking the account would let anybody lock out an administrator. Long passwords are the defence: the minimum is 6 characters, and raising it to 12 for new accounts is recommended |
-| A technician cannot change their password | There is no such operation. If one leaks: deactivate the account and create another |
-| A user token renews without limit | It ends by deactivating the account or, for an administrator, resetting the password. A maximum session age would be a change of contract |
+| Guessing a password from many addresses at once | The limit is per address. Blocking the account would let anybody lock out an administrator. Long passwords are the defence: the minimum is 6 characters (10 for a password set by an administrator since Prompt 51), and raising it to 12 for new accounts is recommended |
+| With an admin token, its password can also be guessed at `PATCH /auth/users/:id/password` | Same limit as the login, with its own count: from one address, 10 per minute there and 10 at the login. Whoever holds an admin token can already create accounts, administrators included, without any password: asking for it again only protects this operation. Asking for it in every administrative operation would be a change of contract |
+| A technician cannot change their own password | There is no self-service operation. An administrator sets a new one (`PATCH /auth/users/:id/password`), which also signs out whoever was using the old one |
+| A user token renews without limit | It ends by deactivating the account or by an administrator setting a new password (`PATCH /auth/users/:id/password`, or the console reset). A maximum session age would be a change of contract |
 | Any technician sees every tablet and every request | It is the design: one team, all trusted. It would change with customers or groups. Managing and re-enrolling tablets is for administrators only since Prompt 50 |
-| Nothing records who created, edited or disabled a device or created an account | Only the deactivation of users is logged, with ids. An audit needs its own table |
+| Nothing records who created, edited or disabled a device or created an account | Only the deactivation of users and password changes are logged, with ids. An audit needs its own table |
 | An idle console keeps its socket after its token expires | It only receives notices of the queue and of presence. Any message it sends is checked again |
 | An issued TURN credential works until it expires | Limitation of coturn. [COTURN_SECURITY.md](COTURN_SECURITY.md) |
 | Limits and revocation live in memory | There is one instance. With two, they have to be shared first |

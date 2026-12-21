@@ -435,6 +435,72 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Change user password",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 204', function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 204) {",
+                  "  pm.test('No body: no password, hash or token is returned', function () {",
+                  "    pm.expect(pm.response.text()).to.eql('');",
+                  "  });",
+                  "}",
+                  "",
+                  "if (pm.response.code === 403) {",
+                  "  pm.test('ADMIN_PASSWORD_INVALID means adminPassword is wrong, not a lost role', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('ADMIN_PASSWORD_INVALID');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/users/{{managedUserId}}/password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "users",
+                "{{managedUserId}}",
+                "password"
+              ]
+            },
+            "description": "Administrative password change. Requires an admin token: tecnico, sales and user get 403.\nActs on {{managedUserId}} (the user created by Register user). adminPassword is the\nCURRENT password of the logged-in admin ({{userPassword}}); the previous password of the\naccount is not needed. newPassword: 10-50 characters, with an uppercase letter, a\nlowercase letter and a digit or symbol. Fill {{managedUserNewPassword}} by hand first.\n\nIt is a revocation. When it answers 204 (no body): the account logs in only with the new\npassword, every token issued to it before is invalid for good, its live remote session (if\nany) is CLOSED with endedBy SYSTEM and its support request COMPLETED, both sides received\nremote-session:closed, and its /technicians sockets were force-closed. isActive, roles,\nemail and name do not change.\n\n403 with code ADMIN_PASSWORD_INVALID: adminPassword is wrong; nothing changed and your\nsession is intact. 429 AUTH_RATE_LIMITED: 10 attempts in a row, then 10 per minute.\n500 with code USER_REVOCATION_INCOMPLETE: the password was changed but part of the realtime\nrevocation failed: send the same request again.\n\nPointed at your OWN account it signs you out as well: run Login user again with the new\npassword. Do not point it at the technician whose token runs the rest of this collection.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newPassword\": \"{{managedUserNewPassword}}\",\n  \"adminPassword\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
         }
       ]
     },
