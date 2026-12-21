@@ -43,6 +43,11 @@ export class User {
    * token emitido antes de una desactivacion no vuelve a servir aunque la
    * cuenta se reactive. Hay que iniciar sesion otra vez.
    *
+   * Todo cambio de `password` la incrementa tambien, en el mismo UPDATE
+   * (`PATCH /auth/users/:id/password` y `npm run reset:admin-password`): es lo
+   * que deja sin valor los tokens obtenidos con la contrasena anterior. Una via
+   * nueva que escriba `password` tiene que hacer lo mismo.
+   *
    * No es un secreto, pero tampoco forma parte de la representacion publica
    * del usuario: `AuthService` la quita de sus respuestas.
    */

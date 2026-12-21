@@ -64,9 +64,10 @@ A User JWT also stops being valid before it expires when an `admin` deactivates
 or reactivates the account (`PATCH /auth/users/:id`): every token issued before
 that change is rejected with `401` from then on, **even after the account is
 active again**. The user has to log in again. Clients do not need to read
-anything from the token for this; they only see `401`. The same happens to an
-administrator whose password is reset from the console
-(`npm run reset:admin-password`).
+anything from the token for this; they only see `401`. The same happens when an
+`admin` sets a new password for the account (`PATCH /auth/users/:id/password`,
+the admin's own account included), and to an administrator whose password is
+reset from the console (`npm run reset:admin-password`).
 
 ### Roles
 
@@ -86,7 +87,10 @@ of an account created without an explicit `roles` array.
 Accounts are created only by an `admin` through `POST /auth/register`. There is
 no public self-registration, and no endpoint changes the roles of an account
 that already exists. An `admin` can deactivate and reactivate an account through
-`PATCH /auth/users/:id`; deactivating it revokes its access immediately.
+`PATCH /auth/users/:id`; deactivating it revokes its access immediately. An
+`admin` can also set a new password for any account through
+`PATCH /auth/users/:id/password`, which revokes everything the account obtained
+with the previous one.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
 user holds **at least one** of those roles. One documented as `role: admin` refuses a
@@ -95,7 +99,7 @@ user holds **at least one** of those roles. One documented as `role: admin` refu
 | User JWT | `admin` | `tecnico` | `sales`, `user` |
 |---|---|---|---|
 | `GET /auth/check-status` | yes | yes | yes |
-| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id` | yes | 403 | 403 |
+| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password` | yes | 403 | 403 |
 | `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` | yes | 403 | 403 |
 | `GET /devices`, `GET /devices/:id` | yes | yes | 403 |
 | Support requests, remote sessions, history, ice-config (Web) | yes | yes | 403 |
@@ -142,9 +146,10 @@ A global `ValidationPipe` runs with `whitelist: true` and
 409 — The resource exists and belongs to the caller, but its current state
       does not allow the requested transition.
 429 — Rate limit reached. With a code in the endpoints that document one: the
-      three public ones that check a secret, POST /device/diagnostics and the two
-      ice-config endpoints. Without a code it comes from the reverse proxy, which
-      has its own limits: treat it as a transient failure of any request.
+      three public ones that check a secret, PATCH /auth/users/:id/password,
+      POST /device/diagnostics and the two ice-config endpoints. Without a code it
+      comes from the reverse proxy, which has its own limits: treat it as a
+      transient failure of any request.
 500 — Unexpected server error.
 503 — Only GET /health/ready: this instance cannot serve requests yet.
 ```
@@ -164,10 +169,12 @@ code                         status  endpoint
 AUTH_RATE_LIMITED            429     POST /auth/login
                                      POST /device-auth/login
                                      POST /device-enrollment/activate
+                                     PATCH /auth/users/:id/password
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
 USER_EMAIL_TAKEN             400     POST /auth/register
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
+                                     PATCH /auth/users/:id/password
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
@@ -183,6 +190,8 @@ other error response has no `code` field. `AUTH_RATE_LIMITED` is explained in
 `USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
 [PATCH /auth/users/:id](#patch-authusersid);
+what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
+[PATCH /auth/users/:id/password](#patch-authusersidpassword);
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
 `DEVICE_DIAGNOSTICS_RATE_LIMITED` in
@@ -241,6 +250,15 @@ the credentials, and it never replaces `DEVICE_CREDENTIAL_REJECTED`.
 `retryAfterSeconds` is an integer `>= 1`: when the next attempt will be accepted.
 There is no `Retry-After` header. Waiting is enough, there is nothing to unlock. The
 count lives in memory: restarting the backend clears it.
+
+One authenticated endpoint has the same limit and the same `429` body:
+
+```text
+PATCH /auth/users/:id/password    10 attempts in a row, then 10 per minute
+```
+
+There only the requests of an authenticated `admin` are counted (see
+[PATCH /auth/users/:id/password](#patch-authusersidpassword)).
 
 ---
 
@@ -395,7 +413,8 @@ with the role `admin`, only if there is none) and a password of 10 to 50
 characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
 
 Listing the accounts is `GET /auth/users`; deactivating and reactivating one is
-`PATCH /auth/users/:id`. Changing the roles, email, name or password of an existing
+`PATCH /auth/users/:id`; giving one a new password is
+`PATCH /auth/users/:id/password`. Changing the roles, email or name of an existing
 account, or deleting it, is not exposed through the API: a wrong email or role is
 corrected by deactivating the account and creating another, with another email.
 
@@ -462,6 +481,12 @@ it answers `401`. Clients should send it in lower case.
 After an `admin` reactivates an account, logging in again is the only way back:
 tokens issued before the deactivation stay invalid.
 
+After an `admin` sets a new password (`PATCH /auth/users/:id/password`), the
+previous password answers `401` and the new one logs in. A login that was already
+being processed when the change was confirmed, and had read the previous
+password, may still answer `200`: its token belongs to the previous generation
+and its first use answers `401`. The client then logs in again.
+
 ## GET /auth/check-status
 
 ```text
@@ -499,7 +524,8 @@ Errors:
 ```text
 401 — Token missing, invalid or expired; user no longer exists; user is inactive;
       or the token was issued before the account was deactivated or
-      reactivated (even if it is active again now).
+      reactivated (even if it is active again now), or before its password
+      was changed.
 ```
 
 Notes:
@@ -508,7 +534,11 @@ replace the stored token with it.
 
 A token issued before a deactivation cannot be renewed here, neither while the
 account is inactive nor after it is reactivated: the web app must send the user
-back to the login screen on `401`.
+back to the login screen on `401`. The same holds for a token issued before a
+password change: renewing it is not a way to keep a session the change revoked.
+A renewal that was already being processed when the change was confirmed may
+answer `200`, but the token it returns is of the previous generation and answers
+`401` on its first use.
 
 ## GET /auth/users
 
@@ -607,7 +637,8 @@ Deactivates or reactivates a user account. Deactivating a technician is a
 every form of access (see Notes).
 
 This is not a user management API: `isActive` is the only field that can be
-changed.
+changed here. The password has its own endpoint,
+[PATCH /auth/users/:id/password](#patch-authusersidpassword).
 
 Path params:
 
@@ -724,6 +755,207 @@ same way; such an account simply has no sessions or `/technicians` sockets.
 
 Every change is logged on the server with the ids of the account, of the admin
 and of the closed sessions (no emails, tokens or passwords).
+
+## PATCH /auth/users/:id/password
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Sets a new password for a user account: a technician, another administrator, the
+calling administrator's own account, or an inactive account. The admin token is
+all it takes: neither the account's previous password nor the administrator's own
+password is asked for.
+
+It is also a **revocation**, like a deactivation: when the request answers `204`,
+everything the account obtained with the previous password (tokens, sockets, its
+live remote session) is already invalid. The account stays active, or inactive,
+exactly as it was.
+
+Only the password changes: `email`, `fullName`, `roles` and `isActive` are never
+modified here.
+
+Path params:
+
+```text
+id — user UUID. Any account, the caller's own included.
+```
+
+Request:
+
+```json
+{
+  "newPassword": "NuevaClave2026"
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `newPassword` | string | yes | 10–50 chars, must contain an uppercase letter, a lowercase letter, and a digit or symbol |
+
+`newPassword` follows the pattern of `POST /auth/register` and `POST /auth/login`,
+with a minimum of 10 characters instead of 6. That minimum applies to this endpoint
+only: register and login still take 6 to 50, so an account whose current password
+is shorter keeps logging in. A password set here always satisfies the login rules.
+
+`newPassword` is the only property accepted. Any other one fails the whole request
+with `400` (`forbidNonWhitelisted`), and so does a body that is not a JSON object.
+That includes `adminPassword` and `currentPassword`: no password other than the new
+one is sent. The same for `email`, `roles`, `isActive`, `password` or an actor or
+user id. The administrator is always the owner of the token, and the account is
+always the one in the path.
+
+Response 204:
+No body. No token, no password, no hash and no account data.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated: token missing, invalid, expired or superseded. A
+      Device JWT is never accepted here.
+403 — Authenticated without the admin role (tecnico, sales, user).
+429 — code AUTH_RATE_LIMITED: too many requests from this address. Nothing was
+      changed. See "Attempts" below.
+400 — Validation failed (newPassword missing, of the wrong type or out of range;
+      any other property, adminPassword included; a body that is not a JSON
+      object), or id is not a valid UUID. The `message` array names the rules,
+      never the values sent.
+404 — User not found.
+401 — The calling admin was deactivated, or its token superseded (its own
+      password changed, for example), while the request was being processed.
+403 — The calling admin lost the admin role while the request was being
+      processed.
+500 — The database failed: nothing was applied (password, tokens, sessions and
+      sockets are as they were). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the new password WAS saved, and the
+      previous tokens and live sessions are already invalid, but part of the
+      realtime revocation failed. Repeat the request (see Notes).
+```
+
+The last `401`/`403` are the first two checks repeated against the database at the
+moment of the change: an admin deactivated, demoted or signed out by another request
+in the meantime cannot complete it.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction: the account row and the calling admin's row are locked
+   (the same lock as `PATCH /auth/users/:id`), the admin is checked again with
+   its row locked (still active, still `admin`, same token generation), the new
+   password is stored (bcrypt, the format every password uses, so
+   `POST /auth/login` accepts it), the account's token generation is advanced,
+   and every live remote session of the account as a technician (`CONNECTING` or
+   `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support request becomes
+   `COMPLETED`. Either all of that commits or nothing does.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to
+   both sides of each closed session, and then every open `/technicians` socket
+   of the account is **force-closed**. Handshakes, joins and signaling messages
+   that were already in flight are refused. See "Password change" in
+   [REALTIME.md](REALTIME.md#password-change).
+
+After the `204`, for the account:
+
+* `POST /auth/login` with the previous password answers `401`; with the new one,
+  `200` if the account is active (`401` while it is inactive);
+* every token issued before answers `401` on every REST call, `GET /auth/check-status`
+  included (it cannot renew it), and on every Socket.IO handshake;
+* none of its earlier `/technicians` sockets is still connected;
+* its live remote session, if it had one, is `CLOSED` with `endedBy: "SYSTEM"`. The
+  tablet received `remote-session:closed`, and stays connected and `ONLINE`;
+* a `POST /remote-sessions` that was in progress with a previous token waits for
+  the change and answers `401`; one that committed first has its new session
+  closed by the change, with `SYSTEM`;
+* logging in with the new password brings nothing back. The closed session stays
+  `CLOSED`, and a new assistance needs a new support request accepted on the
+  tablet. Support requests `ASSIGNED` or `ACCEPTED` to the account that have no
+  session are left as they are, as with a deactivation: once logged in again, the
+  technician can still start the session of an `ACCEPTED` one.
+
+For the calling admin:
+
+* changing **another** account's password changes nothing for them: their token,
+  their sockets and their own assistances stay valid;
+* changing **their own** password invalidates their own tokens too, including the
+  one that sent this request, and closes their sockets (and their own live
+  session, if they were assisting as a technician). The `204` still arrives. The
+  web app must drop the stored token and go back to the login page, where the new
+  password works.
+
+Rules:
+
+```text
+admin, a tecnico / sales / user account     204
+admin, another admin's account              204: that admin is signed out everywhere
+admin, their own account                    204: signed out everywhere, this tab too
+admin, an inactive account                  204: still inactive; login answers 401
+                                            until it is reactivated, then the new
+                                            password works and the previous does not
+tecnico, sales or user calls the endpoint   403
+body with adminPassword (or any other       400, nothing changes
+property besides newPassword)
+newPassword equal to the current password   204: it is stored again and the
+                                            revocation is applied all the same
+```
+
+Concurrency:
+
+* Two admins changing the same account at the same time: the second waits for the
+  first. Both answer `204`, the password that stays is the one that committed
+  last, and every token issued before either change is invalid.
+* Two admins changing each other's password at the same time: the second one finds
+  its own token superseded and answers `401`. Exactly one change applies.
+* An admin deactivated (`PATCH /auth/users/:id`) or left without the `admin` role
+  while changing a password: `401` or `403`, and the account is not changed.
+* An admin whose own password changes (from another tab, or by another admin)
+  while one of their requests is in flight: that request answers `401` and
+  changes nothing.
+* A deactivation and a password change of the same account wait for each other on
+  the same row; both apply, in the order they commit.
+
+Attempts:
+10 in a row and then 10 per minute, per source address, the same figures as
+`POST /auth/login`. Every change hashes a password and revokes an account, and an
+administrator never needs more. They are counted once the token and the `admin`
+role have been accepted: requests answered `401` or `403` by those first checks do
+not count; `400`, `404` and `204` do. Over the limit, the answer is `429` with
+`code: AUTH_RATE_LIMITED` and `retryAfterSeconds`, the body described in
+[Public endpoints and attempts](#public-endpoints-and-attempts), and nothing
+changes.
+
+After `500 USER_REVOCATION_INCOMPLETE`:
+repeating the request is safe. It stores the password again (the same or another)
+and applies the whole revocation again; tokens the account obtained in between are
+invalidated too. If the admin changed their own password, their token is already
+invalid: they log in with the new password and repeat.
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                             another account: report success. Nothing else changed
+                                (GET /auth/users returns the same item).
+                                Own account: drop the stored token, go to the login page.
+400                             show which field is wrong. Nothing changed.
+401                             the session is over, as on any endpoint.
+403                             a lost admin role, as on any administrative endpoint.
+404                             the account no longer exists: reload the list.
+429 AUTH_RATE_LIMITED           wait retryAfterSeconds.
+500 USER_REVOCATION_INCOMPLETE  the password is changed; offer to repeat.
+500 without a code              nothing changed; retrying is safe.
+```
+
+The new password reaches its user outside this system: the backend sends no email.
+There are no temporary passwords and no forced change at the next login. Only an
+`admin` can change a password through the API, its own included. Recovering access
+when no administrator can log in is still a console operation
+(`npm run reset:admin-password`).
+
+Every change is logged on the server with the time, the id of the account, the id of
+the admin and those of the closed sessions. The request body is never logged, nor
+any password, hash, email or token.
 
 ---
 
@@ -2454,7 +2686,10 @@ The creation and the deactivation of the technician (`PATCH /auth/users/:id`)
 are serialized the same way on the technician's user row: if the deactivation
 commits first the creation answers `401`; if the creation commits first, the
 deactivation closes the new session with `endedBy: "SYSTEM"`. A live session
-never survives on a deactivated technician.
+never survives on a deactivated technician. A password change of the technician
+(`PATCH /auth/users/:id/password`) is serialized on the same row with the same
+outcome: `401` for a creation that waited for it, `SYSTEM` close for one that
+committed first.
 
 On success the backend emits `remote-session:created` to the device over
 Socket.IO, after the transaction commits. Delivery is best-effort; the tablet can
@@ -3119,7 +3354,8 @@ SYSTEM      Closed automatically by the backend: a CONNECTING session reached
             its TTL, an ACTIVE session lost a side for longer than the grace
             period, nobody recovered it after a backend restart, or one of its
             participants lost its authorization (device deactivated or
-            re-enrolled, technician deactivated through PATCH /auth/users/:id,
+            re-enrolled, technician deactivated through PATCH /auth/users/:id
+            or given a new password through PATCH /auth/users/:id/password,
             technician found inactive or without a technician role). No client
             can request it. See the automatic close and "Revocation" in
             REALTIME.md.

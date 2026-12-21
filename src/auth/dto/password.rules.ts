@@ -4,6 +4,16 @@ export const PASSWORD_MIN_LENGTH = 6;
 export const PASSWORD_MAX_LENGTH = 50;
 
 /**
+ * Minimo de la contrasena que un administrador pone a otra cuenta
+ * (`PATCH /auth/users/:id/password`). Las demas reglas son las de siempre.
+ *
+ * Solo para esa ruta: el alta y el login siguen con `PASSWORD_MIN_LENGTH`, asi
+ * que una cuenta con una contrasena anterior de 6 a 9 caracteres sigue
+ * entrando. Es el mismo minimo que exige `bootstrap:admin:production`.
+ */
+export const ADMIN_SET_PASSWORD_MIN_LENGTH = 10;
+
+/**
  * Mayuscula, minuscula y numero o simbolo.
  *
  * El `^(?![\s\S]{51})` inicial no es una regla de formato: de la longitud ya se

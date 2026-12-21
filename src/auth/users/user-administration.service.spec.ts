@@ -17,6 +17,7 @@ import {
 } from '../../revocation/identity-revocation.service';
 import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
+import { verifyPassword } from '../password';
 import {
   USER_REVOCATION_INCOMPLETE,
   USER_SELF_DEACTIVATION,
@@ -125,7 +126,7 @@ describe('UserAdministrationService', () => {
         return builder;
       }
 
-      // UPDATE users SET isActive, tokenVersion = tokenVersion + 1 ...
+      // UPDATE users SET isActive | password, tokenVersion = tokenVersion + 1
       let changes: Record<string, unknown> = {};
       const builder = {
         update: () => builder,
@@ -136,7 +137,8 @@ describe('UserAdministrationService', () => {
         where: (_sql: string, { id }: { id: string }) => {
           const row = users.get(id) as User;
           updates.push(changes);
-          row.isActive = changes.isActive as boolean;
+          if ('isActive' in changes) row.isActive = changes.isActive as boolean;
+          if ('password' in changes) row.password = changes.password as string;
           row.tokenVersion += 1;
           return builder;
         },
@@ -482,6 +484,264 @@ describe('UserAdministrationService', () => {
         service.update(technician.id, { isActive: false }, actor()),
       ).resolves.toMatchObject({ isActive: false });
       expect((users.get(technician.id) as User).tokenVersion).toBe(1);
+    });
+  });
+
+  describe('cambio de contrasena', () => {
+    const NEW_PASSWORD = 'NuevaClave2026';
+    const dto = () => ({ newPassword: NEW_PASSWORD });
+
+    /** Lo que se escribio en el logger, en todos los niveles. */
+    const logged = (): string =>
+      (['log', 'warn', 'error'] as const)
+        .flatMap((level) =>
+          (
+            Logger.prototype[level] as unknown as jest.Mock<unknown, unknown[]>
+          ).mock.calls.flat(),
+        )
+        .map((value) => String(value))
+        .join('\n');
+
+    it('ADMIN cambia la de un tecnico: hash nuevo, generacion nueva, sesiones cerradas, aviso y barrera, en ese orden', async () => {
+      const session = liveSession(technician.id);
+      closeLiveSessionsWithin.mockResolvedValue([session]);
+      const stampBefore = revocation.stamp();
+      const before = { ...(users.get(technician.id) as User) };
+
+      await expect(
+        service.changePassword(technician.id, dto(), actor()),
+      ).resolves.toBeUndefined();
+
+      const stored = users.get(technician.id) as User;
+
+      // El formato del alta y del login: bcrypt con el coste de la aplicacion.
+      expect(stored.password).toMatch(/^\$2b\$10\$/);
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.tokenVersion).toBe(before.tokenVersion + 1);
+
+      // Nada mas de la cuenta cambia.
+      expect(stored).toEqual({
+        ...before,
+        password: stored.password,
+        tokenVersion: before.tokenVersion + 1,
+      });
+      expect(updates).toHaveLength(1);
+      expect(Object.keys(updates[0]).sort()).toEqual([
+        'password',
+        'tokenVersion',
+        'updated_at',
+      ]);
+
+      expect(closeLiveSessionsWithin).toHaveBeenCalledWith(
+        manager,
+        { technicianId: technician.id },
+        expect.any(Date),
+      );
+      expect(announceSystemClosures).toHaveBeenCalledWith([session]);
+      expect(order).toEqual([
+        'announce:1',
+        `revoke:${TECHNICIAN}:${technician.id}`,
+      ]);
+      expect(
+        revocation.isAdmissible(TECHNICIAN, technician.id, stampBefore),
+      ).toBe(false);
+
+      // El admin que actua no cambia: su sesion sigue.
+      expect(users.get(admin.id)).toEqual(admin);
+      expect(revocation.isAdmissible(TECHNICIAN, admin.id, stampBefore)).toBe(
+        true,
+      );
+    });
+
+    it('bloquea en una sentencia las filas de la cuenta y del admin, en orden de id y FOR NO KEY UPDATE', async () => {
+      await service.changePassword(technician.id, dto(), actor());
+
+      expect(lockQueries).toEqual([
+        {
+          ids: [technician.id, admin.id],
+          orderBy: 'account.id',
+          lock: 'for_no_key_update',
+        },
+      ]);
+    });
+
+    it('la de otro administrador: cambia la suya, no la del que actua', async () => {
+      const other = buildUser({ roles: [ValidRoles.admin] });
+      users.set(other.id, { ...other } as User);
+
+      await service.changePassword(other.id, dto(), actor());
+
+      const stored = users.get(other.id) as User;
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.tokenVersion).toBe(1);
+      expect(stored.roles).toEqual([ValidRoles.admin]);
+      expect(users.get(admin.id)).toEqual(admin);
+      expect(order).toEqual(['announce:0', `revoke:${TECHNICIAN}:${other.id}`]);
+    });
+
+    it('la suya: su generacion avanza (tendra que entrar de nuevo), se revoca su identidad y se bloquea una sola fila', async () => {
+      await service.changePassword(admin.id, dto(), actor());
+
+      const stored = users.get(admin.id) as User;
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.tokenVersion).toBe(1);
+      expect(stored.isActive).toBe(true);
+      expect(stored.roles).toEqual([ValidRoles.admin]);
+      expect(lockQueries[0].ids).toEqual([admin.id]);
+      expect(order).toEqual(['announce:0', `revoke:${TECHNICIAN}:${admin.id}`]);
+      expect(logged()).toContain('(own account)');
+    });
+
+    it('una cuenta inactiva: la contrasena cambia y la cuenta sigue inactiva', async () => {
+      (users.get(technician.id) as User).isActive = false;
+
+      await service.changePassword(technician.id, dto(), actor());
+
+      const stored = users.get(technician.id) as User;
+      expect(stored.isActive).toBe(false);
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.tokenVersion).toBe(1);
+    });
+
+    it('una cuenta sin rol de tecnico tambien', async () => {
+      const sales = buildUser({ roles: [ValidRoles.sales, ValidRoles.user] });
+      users.set(sales.id, { ...sales } as User);
+
+      await service.changePassword(sales.id, dto(), actor());
+
+      const stored = users.get(sales.id) as User;
+      expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+      expect(stored.roles).toEqual([ValidRoles.sales, ValidRoles.user]);
+    });
+
+    it('cuenta inexistente: 404 y nada cambia', async () => {
+      const before = new Map(
+        [...users].map(([id, row]) => [id, { ...row } as User]),
+      );
+
+      await expect(
+        service.changePassword(randomUUID(), dto(), actor()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(users).toEqual(before);
+      expect(updates).toEqual([]);
+      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+      expect(order).toEqual([]);
+    });
+
+    describe('el admin que actua se relee con su fila bloqueada', () => {
+      it.each([
+        [
+          'desactivado entre su autenticacion y el lock',
+          (row: User) => (row.isActive = false),
+          UnauthorizedException,
+        ],
+        [
+          'con un token de una generacion anterior (su contrasena cambio, o se reactivo)',
+          (row: User) => (row.tokenVersion += 1),
+          UnauthorizedException,
+        ],
+        [
+          'sin rol admin',
+          (row: User) => (row.roles = [ValidRoles.tecnico]),
+          ForbiddenException,
+        ],
+      ])('%s: rechazado y nada cambia', async (_label, change, expected) => {
+        // `actor()` es lo que vio la estrategia JWT; la fila ya cambio.
+        const seenByStrategy = actor();
+        change(users.get(admin.id) as User);
+        const before = { ...(users.get(technician.id) as User) };
+
+        await expect(
+          service.changePassword(technician.id, dto(), seenByStrategy),
+        ).rejects.toBeInstanceOf(expected);
+
+        expect(lockQueries).toHaveLength(1);
+        expect(users.get(technician.id)).toEqual(before);
+        expect(updates).toEqual([]);
+        expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+        expect(order).toEqual([]);
+      });
+
+      it('cuenta del admin borrada: 401', async () => {
+        const seenByStrategy = actor();
+        users.delete(admin.id);
+
+        await expect(
+          service.changePassword(technician.id, dto(), seenByStrategy),
+        ).rejects.toBeInstanceOf(UnauthorizedException);
+        expect(updates).toEqual([]);
+      });
+    });
+
+    describe('fallos', () => {
+      it('rollback de PostgreSQL: contrasena y generacion como estaban; ni aviso ni barrera', async () => {
+        closeLiveSessionsWithin.mockRejectedValue(new Error('PostgreSQL cayo'));
+        const before = { ...(users.get(technician.id) as User) };
+        const stamp = revocation.stamp();
+
+        await expect(
+          service.changePassword(technician.id, dto(), actor()),
+        ).rejects.toThrow('PostgreSQL cayo');
+
+        expect(users.get(technician.id)).toEqual(before);
+        expect(announceSystemClosures).not.toHaveBeenCalled();
+        expect(order).toEqual([]);
+        expect(revocation.isAdmissible(TECHNICIAN, technician.id, stamp)).toBe(
+          true,
+        );
+      });
+
+      it('error despues del commit: 500 USER_REVOCATION_INCOMPLETE con la contrasena ya cambiada; repetir lo completa', async () => {
+        let failing = true;
+        revocation.subscribe(() => {
+          if (failing) throw new Error('no se pudo barrer los sockets');
+        });
+        const stamp = revocation.stamp();
+
+        const error = await service
+          .changePassword(technician.id, dto(), actor())
+          .catch((caught: unknown) => caught);
+
+        expect(error).toBeInstanceOf(UserRevocationIncompleteException);
+        expect(
+          (error as UserRevocationIncompleteException).getResponse(),
+        ).toEqual(
+          expect.objectContaining({ code: USER_REVOCATION_INCOMPLETE }),
+        );
+
+        const stored = users.get(technician.id) as User;
+        expect(await verifyPassword(NEW_PASSWORD, stored.password)).toBe(true);
+        expect(stored.tokenVersion).toBe(1);
+        expect(revocation.isAdmissible(TECHNICIAN, technician.id, stamp)).toBe(
+          false,
+        );
+
+        failing = false;
+
+        await expect(
+          service.changePassword(technician.id, dto(), actor()),
+        ).resolves.toBeUndefined();
+        expect((users.get(technician.id) as User).tokenVersion).toBe(2);
+      });
+    });
+
+    it('al logger solo llegan ids: ni contrasenas ni hashes', async () => {
+      closeLiveSessionsWithin.mockResolvedValue([liveSession(technician.id)]);
+
+      await service.changePassword(technician.id, dto(), actor());
+
+      const output = logged();
+      expect(output).toContain(technician.id);
+      expect(output).toContain(admin.id);
+      for (const secret of [
+        NEW_PASSWORD,
+        (users.get(technician.id) as User).password,
+        '$2b$',
+        technician.email,
+        admin.email,
+      ])
+        expect(output).not.toContain(secret);
     });
   });
 });
