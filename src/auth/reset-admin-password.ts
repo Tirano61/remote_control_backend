@@ -12,9 +12,14 @@ import { hashPassword } from './password';
  * Es el complemento de `bootstrap-admin`, no un duplicado: aquel crea el primer
  * administrador cuando no hay ninguno, este recupera el acceso a uno que ya
  * existe y cuya contrasena se ha perdido. Las dos operaciones viven fuera de la
- * API por la misma razon: una ruta capaz de reescribir la contrasena de un
- * administrador seria una puerta abierta permanente, por muchas condiciones que
- * se le pusieran encima.
+ * API por la misma razon: una ruta SIN AUTENTICAR capaz de reescribir la
+ * contrasena de un administrador seria una puerta abierta permanente, por
+ * muchas condiciones que se le pusieran encima.
+ *
+ * Desde el Prompt 51 un administrador que SI puede entrar cambia la contrasena
+ * de cualquier cuenta, otros administradores incluidos, con
+ * `PATCH /auth/users/:id/password` (con su token y su propia contrasena). Este
+ * script sigue siendo la unica salida cuando ningun administrador puede entrar.
  *
  * Tampoco hay recuperacion por email ni tokens de reset: quien pueda ejecutar
  * este script ya tiene acceso al servidor y a `DATABASE_URL`.

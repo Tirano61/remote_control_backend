@@ -184,6 +184,7 @@ describe('Seguridad de la API (PostgreSQL real)', () => {
       expect(await forbidden(technician.token)).toEqual([
         'get /auth/users',
         'patch /auth/users/:id',
+        'patch /auth/users/:id/password',
         'patch /devices/:id',
         'post /auth/register',
         'post /devices',
