@@ -104,7 +104,7 @@ Fixing them means a major version of Jest or of the NestJS CLI, or a version of
 
 ## Authentication and authorization
 
-34 routes. **Five are public on purpose**: the two logins, the activation of a tablet and
+37 routes (34 when this audit was written; Prompts 50 to 52 added the administration ones). **Five are public on purpose**: the two logins, the activation of a tablet and
 the two health checks. The rest answer `401` without a token, or with one that is
 expired, unsigned, or signed with another secret.
 
@@ -114,14 +114,14 @@ one without `@Auth()` or `@DeviceAuth()` makes it fail.
 | | |
 |---|---|
 | Users and devices | No route accepts both tokens, and neither opens the namespace of the other |
-| Administration | Only `admin` creates, edits, disables and enrolls devices, and creates, lists and deactivates users. A technician gets `403` |
+| Administration | Only `admin` creates, edits, disables, enrolls and deletes devices, and creates, lists, deactivates and deletes users. A technician gets `403` |
 | An account without the technician role | Only `GET /auth/check-status` |
 | Somebody else's session | `404` to read, activate, close or ask for ICE/TURN. Also for an `admin` |
 | Somebody else's request, from a tablet | `404` |
 | History | A technician sees only their own; asking for another's is `403` |
 | `:id` | Always a validated UUID |
 | SQL | All parameters are bound. No client text reaches a query or an `ORDER BY` |
-| Revocation | Deactivated technicians and re-enrolled or deactivated tablets lose REST, sockets, the live session and new TURN credentials at once. Covered by the existing suites |
+| Revocation | Deactivated or deleted technicians and re-enrolled, deactivated or deleted tablets lose REST, sockets, the live session and new TURN credentials at once. Covered by the existing suites and `test/admin-deletion.db-spec.ts` |
 
 ---
 
@@ -175,6 +175,50 @@ account, the admin's own and inactive ones included.
   admins.
 * **No schema change.** It uses the `password` and `tokenVersion` columns that already
   existed.
+
+### Deleting users and devices (Prompt 52)
+
+`DELETE /auth/users/:id` and `DELETE /devices/:id`, admin only, `204`.
+[ENDPOINTS.md](ENDPOINTS.md#delete-authusersid),
+[ENDPOINTS.md](ENDPOINTS.md#delete-devicesid).
+
+* **Logical deletion.** `deletedAt` in `users` and `devices`; no row is removed, so the
+  history (sessions, support requests) keeps its technician and its device. For the API a
+  deleted row does not exist: not listed, `404` with a code everywhere else, never
+  reactivated, enabled or enrolled again. `@DeleteDateColumn` was rejected on purpose:
+  TypeORM would also filter the joins of the history and drop its rows.
+* **Fail closed by construction.** A PostgreSQL `CHECK` makes every deleted row inactive,
+  so every existing `isActive` check (logins, both JWT strategies, both handshakes,
+  signaling re-validation, session creation, ICE/TURN) refuses a deleted identity without
+  knowing about `deletedAt`. On top of that: the token generation of a deleted account
+  advances and its stored password becomes a value no password matches; the credential and
+  the pending codes of a deleted device are revoked. Nothing the identity held
+  authenticates again, even if some future code forgot to filter `deletedAt`.
+* **Revocation.** The same barrier as deactivations, after the commit: sockets closed,
+  handshakes and signaling in flight refused.
+* **Assistances.** A device with a session `CONNECTING` or `ACTIVE` is not deleted
+  (`409 DEVICE_ACTIVE_ASSISTANCE`). A deleted technician's live session is closed with
+  `SYSTEM`, like a deactivation. Open support requests of what is deleted become
+  `CANCELLED`; history is never deleted silently.
+* **Races, without deadlocks.** Deletions and deactivations of users take one advisory
+  lock (`RCAS`) before any row, so the count of remaining active administrators cannot go
+  stale; self-deletion is refused and the caller is re-checked with its row locked, so the
+  last active admin cannot disappear (`LAST_ACTIVE_ADMIN` and `LAST_USER` are checked too,
+  as a defence). A device deletion locks the device row and then its support requests with
+  `NOWAIT`: session creation locks them in the opposite order, and waiting would have
+  formed a cycle. A tablet opening a request now locks its device row (`FOR SHARE`), so no
+  `WAITING` request of a deleted (or deactivated) device can appear after the commit. Each
+  race is reproduced deterministically in `test/admin-deletion.db-spec.ts`.
+* **Email.** Unique only among accounts that are not deleted (partial index), so a deleted
+  email can be registered again. Login and `reset:admin-password` look only at accounts
+  that are not deleted; `bootstrap:admin` does not count deleted administrators.
+* **Logs.** Who deleted what, with ids: account or device, admin, closed sessions,
+  cancelled requests. Never an email, a name, a password, a hash, a secret, a code or a
+  token (checked by recording what the backend logs while the suite runs).
+* **Schema change.** `migrations/20261222_admin_deletion.up.sql`, reversible with
+  `down.sql` while nothing is deleted. Not applied to Neon: it waits for the owner, before
+  the release that needs it (the release is not ready without it).
+* **Tests.** 16 removals of protections, each detected by a test.
 
 ---
 
@@ -283,7 +327,10 @@ These are not in the code.
 | A technician cannot change their own password | There is no self-service operation. An administrator sets a new one (`PATCH /auth/users/:id/password`), which also signs out whoever was using the old one |
 | A user token renews without limit | It ends by deactivating the account or by an administrator setting a new password (`PATCH /auth/users/:id/password`, or the console reset). A maximum session age would be a change of contract |
 | Any technician sees every tablet and every request | It is the design: one team, all trusted. It would change with customers or groups. Managing and re-enrolling tablets is for administrators only since Prompt 50 |
-| Nothing records who created, edited or disabled a device or created an account | Only the deactivation of users and password changes are logged, with ids. An audit needs its own table |
+| Nothing records who created, edited or disabled a device or created an account | Only the deactivation and deletion of users, the deletion of devices and password changes are logged, with ids. An audit needs its own table |
+| A deleted account keeps its email and name in the database | It is what keeps the history readable. Nothing returns them except the name in the history. Erasing personal data on request would be another operation (anonymising the row), not a deletion |
+| Rolling back to a release older than Prompt 52 after deleting something | That release does not know `deletedAt`: it would list deleted accounts and devices again, as inactive, and an admin could enable them. A deleted account still has no usable password and a deleted device no credential, so enabling one is not enough to get in: a new password or a new enrollment is needed too. `down.sql` refuses to run once something is deleted |
+| No realtime "deleted" event | Consoles learn it from REST (a `404` with a code, or the next list). A connected tablet or technician is disconnected; others only see presence and queue changes |
 | An idle console keeps its socket after its token expires | It only receives notices of the queue and of presence. Any message it sends is checked again |
 | An issued TURN credential works until it expires | Limitation of coturn. [COTURN_SECURITY.md](COTURN_SECURITY.md) |
 | Limits and revocation live in memory | There is one instance. With two, they have to be shared first |

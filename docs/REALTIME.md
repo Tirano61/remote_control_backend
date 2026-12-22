@@ -116,7 +116,7 @@ The checks applied are the same ones `@DeviceAuth()` applies over HTTP: signatur
 and expiry, `tokenType: "device"`, the device exists and is `isActive`, and the
 credential referenced by the token is still the active one for that device. On
 top of that, a handshake whose device was revoked **while those checks were
-running** (deactivated or re-enrolled) is refused with `DEVICE_AUTH_UNAUTHORIZED`
+running** (deactivated, re-enrolled or deleted) is refused with `DEVICE_AUTH_UNAUTHORIZED`
 even though its reads said "active"; see [Revocation](#revocation).
 
 On success the socket is joined by the server to the device's private room and
@@ -186,7 +186,7 @@ no token, an empty token, or a token that is not a string
 a malformed token, a bad signature (a User JWT included), an expired token
 tokenType other than "device"
 the device does not exist
-the device is not isActive
+the device is not isActive (a deleted device is always inactive)
 the credential in the token is revoked, or replaced by a re-enrollment
 ```
 
@@ -385,11 +385,17 @@ withdrawn, instead of waiting for the Device JWT to expire:
 ```text
 PATCH /devices/:id  with isActive: false      -> live sessions closed (SYSTEM), all sockets closed
 POST  /device-enrollment/activate (success)   -> live sessions closed (SYSTEM), all sockets closed
+DELETE /devices/:id (success)                 -> all sockets closed (a device with a live session
+                                                 is not deleted: 409)
 ```
 
 The second case is a re-enrollment: the previous credential is revoked, so the
 sockets authenticated with it are no longer authorized. The tablet reconnects
 with the Device JWT obtained from its new `deviceSecret`.
+
+The third is a deletion: the credential is revoked and the device can never be enabled
+again, so renewing the token answers `DEVICE_CREDENTIAL_REJECTED`. See
+[Device deletion](#device-deletion).
 
 Before its sockets are closed, the device receives `remote-session:closed`
 (`endedBy: "SYSTEM"`) for the session that was live, if any. The technician
@@ -414,6 +420,58 @@ reconnecting afterwards with the same JWT      connect_error, data.code DEVICE_A
 ```
 
 All of them are the existing contract: no new event, code or field.
+
+## Device deletion
+
+An `admin` deletes a device with `DELETE /devices/:id` (see
+[ENDPOINTS.md](ENDPOINTS.md#delete-devicesid)). It is a revocation, confirmed **before**
+the request answers `204`:
+
+```text
+1. transaction  lock the device row (FOR NO KEY UPDATE)
+                a remote session CONNECTING or ACTIVE -> 409, nothing applied
+                open support requests -> CANCELLED
+                invalidate pending activation codes, revoke the credential
+                mark the device deleted, isActive = false
+2. commit
+3. same tick    support-request:queue-updated (a cancelled WAITING request) to every console,
+                support-request:updated (a cancelled ASSIGNED/ACCEPTED one) to its technician
+                raise the revocation barrier for that device
+                close every registered socket of the device
+4. 204          the HTTP response
+```
+
+No `remote-session:closed` is emitted: a device with a live session is not deleted (`409
+DEVICE_ACTIVE_ASSISTANCE`), so there is never one to close.
+
+What the tablet observes is what it already observes for a deactivation (see
+[Forced disconnection](#forced-disconnection)): a `disconnect` with reason
+`io server disconnect`, then `connect_error` with `DEVICE_AUTH_UNAUTHORIZED` on every
+handshake. The difference is that renewing does not help, ever: `POST /device-auth/login`
+answers `401 DEVICE_CREDENTIAL_REJECTED` because the credential is revoked and the device
+cannot be enabled again. The tablet handles it as a lost enrollment, as it already does,
+and can then be enrolled into another device. No new event, code or field exists for
+this.
+
+What `remote_control_web` observes, on every console:
+
+* `device:presence-updated` (`isOnline: false`) if the device had at least one socket,
+  exactly once, as for any `ONLINE -> OFFLINE` transition. Read `GET /devices`: the device
+  is not listed any more;
+* `support-request:queue-updated` if the device had a `WAITING` request, and
+  `support-request:updated` for the technician of an `ASSIGNED`/`ACCEPTED` one. Read
+  `GET /support-requests`: the request is `CANCELLED`;
+* nothing at all if the device was offline and had no open request. There is no
+  "device deleted" event: a console that keeps showing the device learns it on its next
+  `GET /devices`, or from the `404 DEVICE_NOT_FOUND` of any operation on it.
+
+From the `204` on, for that device: no handshake completes (including handshakes that had
+already read the device as active), no socket stays connected, no `remote-session:join` or
+`webrtc:*` message is accepted, no support request of it is open, and no remote session of
+it can be created (a creation in progress either committed first, and then the `DELETE`
+answered `409`, or finds its support request `CANCELLED` and answers `409`).
+
+Other devices, their sockets and their sessions are not affected.
 
 ## Events received by remote_control_device
 
@@ -662,7 +720,7 @@ established: the client gets a `connect_error` with the generic message
 The checks are:
 
 1. the same ones the HTTP strategy applies — signature and expiry, the user
-   exists, the user is `isActive`, and the token was issued after the last
+   exists, the user is `isActive` (a deleted account is never active), and the token was issued after the last
    deactivation/reactivation or password change of the account (see
    [Technician deactivation](#technician-deactivation) and
    [Password change](#password-change)). An inactive user, or a token from
@@ -699,9 +757,11 @@ support-request:queue-updated  /technicians  every connected technician/admin,
 
 * `support-request:queue-updated` covers the shared queue: a new `WAITING`
   request, a `WAITING` request taken by a technician (`ASSIGNED`), and a
-  `WAITING` request cancelled by the device (`CANCELLED`).
+  `WAITING` request cancelled by the device or by the deletion of the device
+  (`CANCELLED`).
 * `support-request:updated` covers a request that already has an owner: the
-  device accepts, rejects or cancels it from `ASSIGNED` or `ACCEPTED`.
+  device accepts, rejects or cancels it from `ASSIGNED` or `ACCEPTED`, or the
+  deletion of the device cancels it.
 
 No transition emits both events to technicians.
 
@@ -879,6 +939,60 @@ does not go through the backend process: it is a change made outside the backend
 REST, login and new handshakes refuse the earlier tokens at once, and an already open
 socket is revoked at its next join or signaling message, as described above.
 
+## User deletion
+
+An `admin` deletes an account with `DELETE /auth/users/:id` (see
+[ENDPOINTS.md](ENDPOINTS.md#delete-authusersid)). For realtime it is **the same
+revocation as a deactivation**, and it is final: the account cannot be reactivated. It is
+confirmed before the request answers `204`:
+
+```text
+1. transaction  take the lock of the set of accounts (deletions and deactivations never overlap)
+                lock the user row (and the calling admin's row), FOR NO KEY UPDATE
+                re-check the calling admin
+                close the user's live sessions: CLOSED + endedBy SYSTEM,
+                support request COMPLETED
+                support requests ASSIGNED/ACCEPTED to the user without a session -> CANCELLED
+                mark the account deleted, isActive = false, advance its token generation
+2. commit
+3. same tick    remote-session:closed { endedBy: "SYSTEM" } to both sides
+                raise the revocation barrier for that user
+                close every /technicians socket of the user
+4. 204          the HTTP response
+```
+
+What `remote_control_web` sees on every open tab of the deleted account, in this order:
+
+1. `remote-session:closed` with `endedBy: "SYSTEM"` if a session was live;
+2. a `disconnect` with reason `io server disconnect`.
+
+Then every reconnection attempt fails with `connect_error` `Unauthorized`, every REST call
+answers `401` and the login with its email answers `401`. The web app treats it as a
+logout, like a deactivation.
+
+The other consoles receive nothing about the deletion itself: there is no "user deleted"
+event. The cancelled requests were all held by the deleted user, so the `WAITING` queue
+does not change and no `support-request:queue-updated` is emitted; their owner's sockets
+are the ones being closed, so no `support-request:updated` is emitted either. An admin
+console learns about the deletion from `GET /auth/users`.
+
+What `remote_control_device` sees: the existing `remote-session:closed` with
+`endedBy: "SYSTEM"` for the session that was live, exactly as for a deactivated
+technician. Its socket stays connected and the device stays `ONLINE`. A tablet whose
+request was `ASSIGNED` or `ACCEPTED` to the deleted user receives **no event**: its next
+`GET /support-requests/current` answers `supportRequest: null` (and accepting, rejecting or
+cancelling that request answers `409`), and it can ask for assistance again.
+
+From the `204` on, the guarantees of [Technician deactivation](#technician-deactivation)
+hold for that account, for good: no handshake completes (including one that had already
+read the account), no socket stays connected, no `remote-session:join` or `webrtc:*` is
+accepted, no remote session of the account is `CONNECTING` or `ACTIVE`, and
+`POST /remote-sessions` cannot create one (a creation in progress waits for the deletion
+and answers `401`).
+
+Other accounts are not affected. The deleted account's past sessions stay in the history
+with its name.
+
 ## Events received by remote_control_web
 
 ### support-request:queue-updated
@@ -891,6 +1005,7 @@ Sent by       backend, after one of these transitions commits:
                 POST /support-requests              (device)      new request -> WAITING
                 POST /support-requests/:id/assign   (technician)  WAITING -> ASSIGNED
                 POST /support-requests/:id/cancel   (device)      WAITING -> CANCELLED
+                DELETE /devices/:id                 (admin)       WAITING -> CANCELLED
 Received by   every authenticated socket of /technicians (roles admin, tecnico)
 ACK           none
 Precondition  the request really entered or left WAITING
@@ -933,7 +1048,9 @@ appears, an `ASSIGNED` or `CANCELLED` one leaves the waiting list.
 
 Not emitted for transitions of a request that already has an owner —
 `ASSIGNED -> ACCEPTED`, `ASSIGNED -> REJECTED`, `ASSIGNED | ACCEPTED -> CANCELLED`.
-Those use `support-request:updated`, addressed only to the owner.
+Those use `support-request:updated`, addressed only to the owner. Not emitted
+either when `DELETE /auth/users/:id` cancels the requests the deleted technician
+held: none of them was `WAITING`.
 
 Emitted only on a real transition. A create, assign or cancel that answers
 `409` or `404` emits nothing, so repeating a cancel does not emit twice, and when
@@ -1058,10 +1175,11 @@ reflect the sockets of the instance that emits it.
 ```text
 Direction     server -> technician
 Namespace     /technicians
-Sent by       backend, after the device's transition commits:
+Sent by       backend, after one of these transitions commits:
                 POST /support-requests/:id/accept   ASSIGNED -> ACCEPTED
                 POST /support-requests/:id/reject   ASSIGNED -> REJECTED
                 POST /support-requests/:id/cancel   ASSIGNED | ACCEPTED -> CANCELLED
+                DELETE /devices/:id (admin)         ASSIGNED | ACCEPTED -> CANCELLED
 Received by   every authenticated socket of the technician assigned to the request
 ACK           none
 Precondition  the request really changed state and has an assigned technician
@@ -1093,6 +1211,10 @@ technician, and an `admin` who is not the assigned technician, receive nothing.
 
 A cancellation of a request that is still `WAITING` does not emit this event: it
 has no technician to address. It emits `support-request:queue-updated` instead.
+
+`DELETE /auth/users/:id` cancels the `ASSIGNED`/`ACCEPTED` requests of the deleted
+technician without emitting it: the only recipient would be that technician, whose
+sockets the same request closes.
 
 Emitted only on a real transition. Repeating accept, reject or cancel on a
 request that already left that state answers `409` and emits nothing.
@@ -1663,13 +1785,15 @@ acknowledgement never hangs.
 # Revocation
 
 What happens when the backend withdraws the authorization of an identity that
-may be connected: a **device** (`PATCH /devices/:id` with `isActive: false`, or
-a re-enrollment through `POST /device-enrollment/activate`) or a **technician**
-(`PATCH /auth/users/:id` with `isActive: false` or a reactivation,
-`PATCH /auth/users/:id/password`, or found inactive, without a technician role or
+may be connected: a **device** (`PATCH /devices/:id` with `isActive: false`, a
+re-enrollment through `POST /device-enrollment/activate`, or `DELETE /devices/:id`)
+or a **technician** (`PATCH /auth/users/:id` with `isActive: false` or a
+reactivation, `PATCH /auth/users/:id/password`, `DELETE /auth/users/:id`, or found
+inactive, without a technician role or
 with a superseded token by the re-validation; see
-[Technician deactivation](#technician-deactivation) and
-[Password change](#password-change)).
+[Technician deactivation](#technician-deactivation),
+[Password change](#password-change), [User deletion](#user-deletion) and
+[Device deletion](#device-deletion)).
 
 ## The property
 
@@ -1720,6 +1844,14 @@ nothing applied if the transaction fails, `500` with
 `code: USER_REVOCATION_INCOMPLETE` if a step of the barrier failed after the
 commit (the new password is already stored; repeating the request runs every
 step again).
+
+For a deletion (`DELETE /devices/:id`, `DELETE /auth/users/:id`): the same four
+steps, before answering `204` (see [Device deletion](#device-deletion) and
+[User deletion](#user-deletion)). `500` with nothing applied if the transaction fails;
+`500` with `code: DEVICE_REVOCATION_INCOMPLETE` or `USER_REVOCATION_INCOMPLETE` if a step
+of the barrier failed after the commit. The deletion is already stored then: repeating
+the `DELETE` runs every step of the barrier again and answers `404` once they all
+succeed.
 
 For a technician found by the re-validation (changed outside the backend): the
 change is already committed in PostgreSQL by whoever made it; the backend raises
