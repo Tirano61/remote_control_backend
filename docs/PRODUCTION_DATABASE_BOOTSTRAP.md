@@ -218,6 +218,14 @@ PostgreSQL 17.12 and 18.7. 25 statements:
 | Indexes | 11: 5 unique (`IDX_device_credentials_active`, `IDX_support_requests_device_active`, `IDX_remote_sessions_device_active`, `IDX_remote_sessions_technician_active`, `IDX_remote_sessions_support_request`), 5 partial, 3 of history |
 | Foreign keys | 7: to `devices` `ON DELETE CASCADE` (credentials, enrollments, requests, sessions), `remote_sessions` to `support_requests` `CASCADE`, to `users` `SET NULL` from requests and `RESTRICT` from sessions |
 
+**Since 2026-12-22** (administrative deletion of users and devices) the plan for an empty
+database has 26 statements: `deletedAt` in `users` and `devices`, a `CHECK` on each
+(`CHK_users_deleted_inactive`, `CHK_devices_deleted_inactive`), and the email unique only
+among accounts that are not deleted (`IDX_users_email_live`, unique and partial, instead
+of the `UQ` on `users.email`): 12 indexes, 6 unique and 6 partial. The production
+database created on 2026-12-17 does not get it from this command: it needs
+[migrations/20261222_admin_deletion.up.sql](../migrations/20261222_admin_deletion.up.sql).
+
 ---
 
 ## Risks
