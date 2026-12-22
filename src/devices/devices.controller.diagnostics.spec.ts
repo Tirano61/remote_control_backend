@@ -15,6 +15,8 @@ import { DataSource } from 'typeorm';
 import { User } from '../auth/entities/user.entity';
 import { ValidRoles } from '../auth/interfaces/valid-roles';
 import { RemoteSessionsService } from '../remote-sessions/remote-sessions.service';
+import { SupportRequestsService } from '../support-requests/support-requests.service';
+import { DeviceCredentialsService } from './auth/device-credentials.service';
 import { IdentityRevocationService } from '../revocation/identity-revocation.service';
 import { DeviceEnrollmentService } from './device-enrollment.service';
 import { DevicesController } from './devices.controller';
@@ -81,6 +83,7 @@ const baseDevice = (overrides: Partial<Device>): Device => ({
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: new Date('2026-12-01T00:00:00.000Z'),
   updatedAt: new Date('2026-12-02T00:00:00.000Z'),
   ...overrides,
@@ -158,6 +161,8 @@ describe('DevicesController: diagnostics en la API administrativa', () => {
         { provide: RemoteSessionsService, useValue: {} },
         { provide: IdentityRevocationService, useValue: {} },
         { provide: DeviceEnrollmentService, useValue: {} },
+        { provide: SupportRequestsService, useValue: {} },
+        { provide: DeviceCredentialsService, useValue: {} },
       ],
     })
       .overrideGuard(AuthGuard())

@@ -703,6 +703,23 @@ export class RemoteSessionsService {
   }
 
   /**
+   * El participante tiene alguna sesion `CONNECTING` o `ACTIVE`, leido con el
+   * `EntityManager` de quien pregunta (y por tanto dentro de su transaccion).
+   *
+   * Lo usa la eliminacion de un dispositivo, que la rechaza en ese caso. No
+   * bloquea las sesiones: con la fila del dispositivo bloqueada ya no puede
+   * nacer otra (la creacion espera a ese lock con `FOR SHARE`).
+   */
+  hasLiveSessionWithin(
+    manager: EntityManager,
+    owner: RemoteSessionParticipant,
+  ): Promise<boolean> {
+    return manager.exists(RemoteSession, {
+      where: { ...owner, status: In([...ACTIVE_REMOTE_SESSION_STATUSES]) },
+    });
+  }
+
+  /**
    * Avisos de los cierres de `closeLiveSessionsWithin`, una vez confirmada la
    * transaccion: `remote-session:closed` con `endedBy: SYSTEM` a los DOS
    * extremos (como cualquier cierre del sistema) y el aviso en proceso al

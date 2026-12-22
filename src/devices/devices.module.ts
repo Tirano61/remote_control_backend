@@ -16,6 +16,7 @@ import { DeviceRealtimeModule } from './realtime/device-realtime.module';
 import { SignalingModule } from '../signaling/signaling.module';
 import { RemoteSessionsModule } from '../remote-sessions/remote-sessions.module';
 import { IdentityRevocationModule } from '../revocation/identity-revocation.module';
+import { SupportRequestsModule } from '../support-requests/support-requests.module';
 
 @Module({
   // `DeviceDiagnosticsController` es de la tablet (`@DeviceAuth()`): recibe su
@@ -55,6 +56,10 @@ import { IdentityRevocationModule } from '../revocation/identity-revocation.modu
     // Barrera de revocacion: el gateway la consulta en el handshake y en cada
     // mensaje, y la desactivacion y el re-enrolamiento la levantan.
     IdentityRevocationModule,
+    // Eliminar un dispositivo cierra sus solicitudes abiertas dentro de la
+    // misma transaccion. `SupportRequestsModule` no importa este modulo (solo
+    // presencia, realtime y autenticacion del dispositivo): no hay ciclo.
+    SupportRequestsModule,
   ],
   exports: [TypeOrmModule, DevicesService],
 })

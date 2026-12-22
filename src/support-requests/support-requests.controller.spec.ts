@@ -47,6 +47,7 @@ const device: Device = {
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };

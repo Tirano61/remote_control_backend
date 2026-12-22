@@ -1,5 +1,5 @@
 import * as bcrypt from 'bcrypt';
-import { Repository } from 'typeorm';
+import { ArrayContains, IsNull, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
 import {
@@ -65,6 +65,17 @@ describe('bootstrapAdmin', () => {
     expect(bcrypt.compareSync(credentials.password, created.password!)).toBe(
       true,
     );
+  });
+
+  it('una cuenta eliminada no cuenta como administrador ni ocupa el email', async () => {
+    await bootstrapAdmin(repository(), credentials);
+
+    expect(userRepository.count).toHaveBeenCalledWith({
+      where: { roles: ArrayContains([ValidRoles.admin]), deletedAt: IsNull() },
+    });
+    expect(userRepository.findOne).toHaveBeenCalledWith({
+      where: { email: 'admin@example.com', deletedAt: IsNull() },
+    });
   });
 
   it('no devuelve la contrasena en el resultado', async () => {

@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { RemoteSessionsService } from '../../remote-sessions/remote-sessions.service';
+import { SupportRequestsService } from '../../support-requests/support-requests.service';
 import { IdentityRevocationService } from '../../revocation/identity-revocation.service';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -167,6 +168,8 @@ describe('DevicesGateway (Socket.IO)', () => {
         DeviceAuthService,
         DeviceCredentialsService,
         DevicesService,
+        // Solo lo usa la eliminacion, que no se ejercita aqui.
+        { provide: SupportRequestsService, useValue: {} },
         // El gateway es ademas el extremo "dispositivo" del signaling. Estas
         // pruebas no lo ejercitan (para eso esta `signaling.spec.ts`), pero sus
         // dependencias tienen que poder resolverse.
@@ -269,6 +272,7 @@ describe('DevicesGateway (Socket.IO)', () => {
       diagnosticsBatteryLevel: null,
       diagnosticsIsCharging: null,
       diagnosticsReportedAt: null,
+      deletedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

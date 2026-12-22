@@ -1,5 +1,5 @@
 import * as bcrypt from 'bcrypt';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
 import {
@@ -64,7 +64,10 @@ describe('resetAdminPassword', () => {
     // Se busca por el email normalizado, igual que lo guarda `@BeforeInsert`, y
     // se actualiza por id.
     expect(userRepository.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { email: 'admin@example.com' } }),
+      // Nunca una cuenta eliminada: puede compartir el email con una nueva.
+      expect.objectContaining({
+        where: { email: 'admin@example.com', deletedAt: IsNull() },
+      }),
     );
     expect(userRepository.update.mock.calls[0][0]).toEqual({ id: admin.id });
   });

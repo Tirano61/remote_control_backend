@@ -11,6 +11,7 @@ import { RemoteSession } from '../../remote-sessions/entities/remote-session.ent
 import { RemoteSessionEndedBy } from '../../remote-sessions/enums/remote-session-ended-by.enum';
 import { RemoteSessionStatus } from '../../remote-sessions/enums/remote-session-status.enum';
 import { RemoteSessionsService } from '../../remote-sessions/remote-sessions.service';
+import { SupportRequestsService } from '../../support-requests/support-requests.service';
 import {
   IdentityRevocationService,
   RevocableIdentityKind,
@@ -18,13 +19,25 @@ import {
 import { User } from '../entities/user.entity';
 import { ValidRoles } from '../interfaces/valid-roles';
 import { verifyPassword } from '../password';
+import { ADMINISTRATOR_SET_LOCK, RemainingAccounts } from './administrator-set';
 import {
+  LAST_ACTIVE_ADMIN,
+  LAST_USER,
+  LastActiveAdminException,
+  LastUserException,
+  USER_NOT_FOUND,
   USER_REVOCATION_INCOMPLETE,
   USER_SELF_DEACTIVATION,
+  USER_SELF_DELETION,
+  UserNotFoundException,
   UserRevocationIncompleteException,
   UserSelfDeactivationException,
+  UserSelfDeletionException,
 } from './user-administration.errors';
-import { UserAdministrationService } from './user-administration.service';
+import {
+  DELETED_ACCOUNT_PASSWORD,
+  UserAdministrationService,
+} from './user-administration.service';
 
 /**
  * Desactivacion/reactivacion administrativa, con PostgreSQL sustituido por un
@@ -83,6 +96,13 @@ describe('UserAdministrationService', () => {
   let order: string[];
   let closeLiveSessionsWithin: jest.Mock;
   let announceSystemClosures: jest.Mock;
+  let cancelOpenWithin: jest.Mock;
+  /** Cuenta excluida en cada conteo de `countRemainingAccounts`. */
+  let counts: string[];
+  /** Lo que devuelve el conteo, si la prueba lo fija. */
+  let remainingOverride: RemainingAccounts | undefined;
+  /** Sentencias `manager.query` (el lock del conjunto de administradores). */
+  let advisoryLocks: Array<{ sql: string; params: unknown[] }>;
 
   let admin: User;
   let technician: User;
@@ -91,6 +111,11 @@ describe('UserAdministrationService', () => {
   const actor = (): User => ({ ...admin }) as User;
 
   const manager = {
+    // `pg_advisory_xact_lock` del conjunto de administradores.
+    query: (sql: string, params: unknown[]) => {
+      advisoryLocks.push({ sql, params });
+      return Promise.resolve([]);
+    },
     createQueryBuilder: (entity?: unknown) => {
       if (entity === User) {
         const query: LockQuery = {
@@ -98,11 +123,42 @@ describe('UserAdministrationService', () => {
           orderBy: undefined,
           lock: undefined,
         };
-        lockQueries.push(query);
+        let excludedId: string | undefined;
 
         const builder = {
-          where: (_sql: string, params: { ids: string[] }) => {
-            query.ids = params.ids;
+          // Conteo de `countRemainingAccounts`: cuentas no eliminadas sin la
+          // excluida, y cuantas son administradores activos.
+          select: () => builder,
+          addSelect: () => builder,
+          andWhere: (_sql: string, params: { excludedId: string }) => {
+            excludedId = params.excludedId;
+            return builder;
+          },
+          setParameter: () => builder,
+          getRawOne: () => {
+            counts.push(excludedId as string);
+
+            // Estado que la API no puede producir (ver LAST_ACTIVE_ADMIN): lo
+            // fija la prueba para ejercitar la comprobacion defensiva.
+            if (remainingOverride) return Promise.resolve(remainingOverride);
+
+            const rest = [...users.values()].filter(
+              (user) => !user.deletedAt && user.id !== excludedId,
+            );
+
+            return Promise.resolve({
+              accounts: rest.length,
+              activeAdministrators: rest.filter(
+                (user) =>
+                  user.isActive && user.roles.includes(ValidRoles.admin),
+              ).length,
+            });
+          },
+          where: (_sql: string, params?: { ids: string[] }) => {
+            if (params) {
+              query.ids = params.ids;
+              lockQueries.push(query);
+            }
             return builder;
           },
           orderBy: (column: string) => {
@@ -139,6 +195,7 @@ describe('UserAdministrationService', () => {
           updates.push(changes);
           if ('isActive' in changes) row.isActive = changes.isActive as boolean;
           if ('password' in changes) row.password = changes.password as string;
+          if ('deletedAt' in changes) row.deletedAt = changes.deletedAt as Date;
           row.tokenVersion += 1;
           return builder;
         },
@@ -187,6 +244,11 @@ describe('UserAdministrationService', () => {
       order.push(`announce:${sessions.length}`),
     );
 
+    counts = [];
+    advisoryLocks = [];
+    remainingOverride = undefined;
+    cancelOpenWithin = jest.fn(() => Promise.resolve([]));
+
     service = new UserAdministrationService(
       dataSource as unknown as DataSource,
       {
@@ -194,6 +256,7 @@ describe('UserAdministrationService', () => {
         announceSystemClosures,
       } as unknown as RemoteSessionsService,
       revocation,
+      { cancelOpenWithin } as unknown as SupportRequestsService,
     );
   });
 
@@ -298,10 +361,18 @@ describe('UserAdministrationService', () => {
       ]);
     });
 
-    it('un usuario inexistente responde 404 y no toca nada', async () => {
-      await expect(
-        service.update(randomUUID(), { isActive: false }, actor()),
-      ).rejects.toBeInstanceOf(NotFoundException);
+    it('un usuario inexistente responde 404 USER_NOT_FOUND y no toca nada', async () => {
+      const error = await service
+        .update(randomUUID(), { isActive: false }, actor())
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toEqual({
+        statusCode: 404,
+        code: USER_NOT_FOUND,
+        message: 'User not found',
+        error: 'Not Found',
+      });
 
       expect(updates).toEqual([]);
       expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
@@ -740,6 +811,348 @@ describe('UserAdministrationService', () => {
         '$2b$',
         technician.email,
         admin.email,
+      ])
+        expect(output).not.toContain(secret);
+    });
+  });
+
+  describe('conjunto de administradores en la desactivacion', () => {
+    it('toma el lock del conjunto ANTES de bloquear ninguna fila', async () => {
+      await service.update(technician.id, { isActive: false }, actor());
+
+      expect(advisoryLocks).toEqual([
+        {
+          sql: 'SELECT pg_advisory_xact_lock($1, $2)',
+          params: [...ADMINISTRATOR_SET_LOCK],
+        },
+      ]);
+      expect(lockQueries).toHaveLength(1);
+    });
+
+    it('desactivar al ultimo administrador activo: 409 LAST_ACTIVE_ADMIN y nada cambia', async () => {
+      const otherAdmin = buildUser({ roles: [ValidRoles.admin] });
+      users.set(otherAdmin.id, { ...otherAdmin } as User);
+      remainingOverride = { accounts: 2, activeAdministrators: 0 };
+
+      const error = await service
+        .update(otherAdmin.id, { isActive: false }, actor())
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(LastActiveAdminException);
+      expect((error as LastActiveAdminException).getResponse()).toEqual({
+        statusCode: 409,
+        code: LAST_ACTIVE_ADMIN,
+        message: 'The system must keep at least one active administrator',
+        error: 'Conflict',
+      });
+      expect(counts).toEqual([otherAdmin.id]);
+      expect((users.get(otherAdmin.id) as User).isActive).toBe(true);
+      expect(updates).toEqual([]);
+      expect(order).toEqual([]);
+    });
+
+    it('un tecnico no es administrador: se desactiva aunque no quede ningun admin activo', async () => {
+      remainingOverride = { accounts: 1, activeAdministrators: 0 };
+
+      await service.update(technician.id, { isActive: false }, actor());
+
+      expect((users.get(technician.id) as User).isActive).toBe(false);
+    });
+
+    it('reactivar no cuenta nada', async () => {
+      (users.get(technician.id) as User).isActive = false;
+
+      await service.update(technician.id, { isActive: true }, actor());
+
+      expect(counts).toEqual([]);
+    });
+
+    it('una cuenta eliminada no se reactiva ni recibe contrasena: 404 USER_NOT_FOUND', async () => {
+      Object.assign(users.get(technician.id) as User, {
+        isActive: false,
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        service.update(technician.id, { isActive: true }, actor()),
+      ).rejects.toBeInstanceOf(UserNotFoundException);
+      await expect(
+        service.changePassword(
+          technician.id,
+          { newPassword: 'NuevaClave2026' },
+          actor(),
+        ),
+      ).rejects.toBeInstanceOf(UserNotFoundException);
+
+      expect((users.get(technician.id) as User).isActive).toBe(false);
+      expect(updates).toEqual([]);
+    });
+  });
+
+  describe('eliminacion', () => {
+    const deletion = () =>
+      service.remove(technician.id, actor()).catch((caught: unknown) => caught);
+
+    it('ADMIN elimina a un tecnico: marca, cierra, cancela, avisa y revoca, en ese orden', async () => {
+      const session = liveSession(technician.id);
+      closeLiveSessionsWithin.mockResolvedValue([session]);
+      const stamp = revocation.stamp();
+
+      await expect(
+        service.remove(technician.id, actor()),
+      ).resolves.toBeUndefined();
+
+      const stored = users.get(technician.id) as User;
+      expect(stored.deletedAt).toBeInstanceOf(Date);
+      expect(stored.isActive).toBe(false);
+      expect(stored.tokenVersion).toBe(1);
+      expect(stored.password).toBe(DELETED_ACCOUNT_PASSWORD);
+      // email, nombre y roles se conservan para el historial.
+      expect(stored.email).toBe(technician.email);
+      expect(stored.fullName).toBe(technician.fullName);
+      expect(stored.roles).toEqual(technician.roles);
+
+      expect(updates).toEqual([
+        {
+          deletedAt: expect.any(Date) as Date,
+          isActive: false,
+          password: DELETED_ACCOUNT_PASSWORD,
+          tokenVersion: expect.any(Function) as () => string,
+          updated_at: expect.any(Function) as () => string,
+        },
+      ]);
+
+      expect(closeLiveSessionsWithin).toHaveBeenCalledWith(
+        manager,
+        { technicianId: technician.id },
+        expect.any(Date),
+      );
+      expect(cancelOpenWithin).toHaveBeenCalledWith(
+        manager,
+        { technicianId: technician.id },
+        expect.any(Date),
+      );
+      // La marca y el cierre usan la misma hora.
+      const [, , closedAt] = closeLiveSessionsWithin.mock.calls[0] as [
+        unknown,
+        unknown,
+        Date,
+      ];
+      const [, , cancelledAt] = cancelOpenWithin.mock.calls[0] as [
+        unknown,
+        unknown,
+        Date,
+      ];
+      expect(cancelledAt).toBe(closedAt);
+      expect(stored.deletedAt).toBe(closedAt);
+
+      expect(order).toEqual([
+        'announce:1',
+        `revoke:${TECHNICIAN}:${technician.id}`,
+      ]);
+      expect(revocation.isAdmissible(TECHNICIAN, technician.id, stamp)).toBe(
+        false,
+      );
+    });
+
+    it('lock del conjunto primero, despues las dos filas en orden de id y FOR NO KEY UPDATE', async () => {
+      await service.remove(technician.id, actor());
+
+      expect(advisoryLocks).toEqual([
+        {
+          sql: 'SELECT pg_advisory_xact_lock($1, $2)',
+          params: [...ADMINISTRATOR_SET_LOCK],
+        },
+      ]);
+      expect(lockQueries).toEqual([
+        {
+          ids: [technician.id, admin.id],
+          orderBy: 'account.id',
+          lock: 'for_no_key_update',
+        },
+      ]);
+      expect(counts).toEqual([technician.id]);
+    });
+
+    it('a si mismo: 409 USER_SELF_DELETION y nada cambia', async () => {
+      const error = await service
+        .remove(admin.id, actor())
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(UserSelfDeletionException);
+      expect((error as UserSelfDeletionException).getResponse()).toEqual({
+        statusCode: 409,
+        code: USER_SELF_DELETION,
+        message: 'An administrator cannot delete their own account',
+        error: 'Conflict',
+      });
+      expect(users.get(admin.id)?.deletedAt).toBeUndefined();
+      expect(updates).toEqual([]);
+      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+      expect(order).toEqual([]);
+    });
+
+    it('inexistente: 404 USER_NOT_FOUND y nada cambia', async () => {
+      const error = await service
+        .remove(randomUUID(), actor())
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(UserNotFoundException);
+      expect((error as UserNotFoundException).getResponse()).toEqual({
+        statusCode: 404,
+        code: USER_NOT_FOUND,
+        message: 'User not found',
+        error: 'Not Found',
+      });
+      expect(updates).toEqual([]);
+      expect(order).toEqual([]);
+    });
+
+    it('ya eliminada: no escribe nada, repite la barrera y responde 404', async () => {
+      await service.remove(technician.id, actor());
+      order.length = 0;
+      updates.length = 0;
+      closeLiveSessionsWithin.mockClear();
+
+      await expect(deletion()).resolves.toBeInstanceOf(UserNotFoundException);
+
+      expect(updates).toEqual([]);
+      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+      expect(order).toEqual([`revoke:${TECHNICIAN}:${technician.id}`]);
+    });
+
+    it('el admin que actua se relee bloqueado: desactivado 401, otra generacion 401, sin rol 403', async () => {
+      const cases: Array<[(row: User) => void, unknown]> = [
+        [(row) => (row.isActive = false), UnauthorizedException],
+        [(row) => (row.tokenVersion = 5), UnauthorizedException],
+        [(row) => (row.roles = [ValidRoles.tecnico]), ForbiddenException],
+      ];
+
+      for (const [change, expected] of cases) {
+        const original = { ...(users.get(admin.id) as User) } as User;
+        change(users.get(admin.id) as User);
+
+        await expect(deletion()).resolves.toBeInstanceOf(expected as never);
+
+        users.set(admin.id, original);
+      }
+
+      expect(updates).toEqual([]);
+      expect(order).toEqual([]);
+    });
+
+    it('LAST_ACTIVE_ADMIN: el ultimo administrador activo no se elimina', async () => {
+      const otherAdmin = buildUser({ roles: [ValidRoles.admin] });
+      users.set(otherAdmin.id, { ...otherAdmin } as User);
+      remainingOverride = { accounts: 1, activeAdministrators: 0 };
+
+      const error = await service
+        .remove(otherAdmin.id, actor())
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(LastActiveAdminException);
+      expect(users.get(otherAdmin.id)?.deletedAt).toBeUndefined();
+      expect(closeLiveSessionsWithin).not.toHaveBeenCalled();
+      expect(order).toEqual([]);
+    });
+
+    it('un administrador INACTIVO si se elimina aunque no quede otro activo', async () => {
+      const inactiveAdmin = buildUser({
+        roles: [ValidRoles.admin],
+        isActive: false,
+      });
+      users.set(inactiveAdmin.id, { ...inactiveAdmin } as User);
+      remainingOverride = { accounts: 1, activeAdministrators: 0 };
+
+      await service.remove(inactiveAdmin.id, actor());
+
+      expect(users.get(inactiveAdmin.id)?.deletedAt).toBeInstanceOf(Date);
+    });
+
+    it('LAST_USER: la ultima cuenta no se elimina', async () => {
+      remainingOverride = { accounts: 0, activeAdministrators: 0 };
+
+      const error = await deletion();
+
+      expect(error).toBeInstanceOf(LastUserException);
+      expect((error as LastUserException).getResponse()).toEqual({
+        statusCode: 409,
+        code: LAST_USER,
+        message: 'The system must keep at least one account',
+        error: 'Conflict',
+      });
+      expect(users.get(technician.id)?.deletedAt).toBeUndefined();
+      expect(order).toEqual([]);
+    });
+
+    it('rollback: si algo falla dentro de la transaccion, la cuenta queda como estaba y nadie se desconecta', async () => {
+      cancelOpenWithin.mockRejectedValue(new Error('la base fallo'));
+      const stamp = revocation.stamp();
+
+      await expect(deletion()).resolves.toEqual(new Error('la base fallo'));
+
+      const stored = users.get(technician.id) as User;
+      expect(stored.deletedAt).toBeUndefined();
+      expect(stored.isActive).toBe(true);
+      expect(stored.tokenVersion).toBe(0);
+      expect(announceSystemClosures).not.toHaveBeenCalled();
+      expect(revocation.isAdmissible(TECHNICIAN, technician.id, stamp)).toBe(
+        true,
+      );
+    });
+
+    it('error de la barrera tras el commit: 500 USER_REVOCATION_INCOMPLETE; repetir la reaplica y responde 404', async () => {
+      let failing = true;
+      revocation.subscribe(() => {
+        if (failing) throw new Error('no se pudo barrer los sockets');
+      });
+
+      const error = await deletion();
+
+      expect(error).toBeInstanceOf(UserRevocationIncompleteException);
+      expect(users.get(technician.id)?.deletedAt).toBeInstanceOf(Date);
+
+      // Sigue fallando: otra vez 500, la eliminacion no se repite.
+      await expect(deletion()).resolves.toBeInstanceOf(
+        UserRevocationIncompleteException,
+      );
+      expect(updates).toHaveLength(1);
+
+      failing = false;
+      await expect(deletion()).resolves.toBeInstanceOf(UserNotFoundException);
+    });
+
+    it('al logger solo llegan ids', async () => {
+      closeLiveSessionsWithin.mockResolvedValue([liveSession(technician.id)]);
+      cancelOpenWithin.mockResolvedValue([
+        {
+          id: randomUUID(),
+          deviceId: randomUUID(),
+          technicianId: technician.id,
+          previousStatus: 'ASSIGNED',
+        },
+      ]);
+
+      await service.remove(technician.id, actor());
+
+      const output = (['log', 'warn', 'error'] as const)
+        .flatMap((level) =>
+          (
+            Logger.prototype[level] as unknown as jest.Mock<unknown, unknown[]>
+          ).mock.calls.flat(),
+        )
+        .map((value) => String(value))
+        .join('\n');
+
+      expect(output).toContain(
+        `User ${technician.id} deleted by admin ${admin.id}`,
+      );
+      expect(output).toContain('1 assigned support request(s) cancelled');
+      for (const secret of [
+        technician.email,
+        technician.fullName,
+        admin.email,
+        'hash-que-nunca-debe-salir',
       ])
         expect(output).not.toContain(secret);
     });

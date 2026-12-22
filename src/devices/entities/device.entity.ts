@@ -7,11 +7,18 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+/** Un dispositivo eliminado nunca esta habilitado. */
+export const DEVICE_DELETED_INACTIVE_CHECK = 'CHK_devices_deleted_inactive';
+
 @Entity('devices')
 @Check(
   'CHK_devices_diagnostics_battery_level',
   '"diagnosticsBatteryLevel" BETWEEN 0 AND 100',
 )
+// Lo garantiza PostgreSQL y no solo `DELETE /devices/:id`: toda comprobacion de
+// `isActive` (login, Device JWT, handshake, signaling, sesiones, ICE) rechaza
+// tambien a un dispositivo eliminado, aunque no mire `deletedAt`.
+@Check(DEVICE_DELETED_INACTIVE_CHECK, '"deletedAt" IS NULL OR NOT "isActive"')
 export class Device {
   /** Identificador interno, usado para las relaciones de base de datos. */
   @PrimaryGeneratedColumn('uuid')
@@ -113,6 +120,24 @@ export class Device {
    */
   @Column({ type: 'timestamp', nullable: true })
   diagnosticsReportedAt: Date | null;
+
+  /**
+   * Momento de la ELIMINACION administrativa (`DELETE /devices/:id`). `null`:
+   * no esta eliminado.
+   *
+   * Es un borrado logico a proposito: la fila se conserva para que las
+   * solicitudes y las sesiones remotas de su historial sigan apuntando a un
+   * dispositivo con `publicId` y nombre. Un dispositivo eliminado deja de
+   * existir para la API administrativa (no se lista, no se lee, no se edita ni
+   * se enrola: `404`) y queda inactivo, con sus credenciales y codigos de
+   * activacion revocados. Su `publicId` no se reutiliza.
+   *
+   * No es `@DeleteDateColumn` a proposito: TypeORM filtraria la fila tambien en
+   * los JOIN y en las relaciones, y el historial perderia sus filas. Cada
+   * consulta administrativa filtra `deletedAt IS NULL` de forma explicita.
+   */
+  @Column({ type: 'timestamp', nullable: true })
+  deletedAt: Date | null;
 
   @CreateDateColumn({ type: 'timestamp' })
   createdAt: Date;

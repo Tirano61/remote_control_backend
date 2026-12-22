@@ -1,10 +1,12 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -85,6 +87,28 @@ type SupportRequestTransition = Partial<
   >
 >;
 
+/** De quien son las solicitudes abiertas que cierra una eliminacion. */
+export type SupportRequestOwner =
+  | { deviceId: string }
+  | { technicianId: string };
+
+/**
+ * Solicitud que una eliminacion administrativa dejo `CANCELLED`, con el estado
+ * que tenia: decide a quien hay que avisar despues del commit.
+ */
+export interface CancelledSupportRequest {
+  id: string;
+  deviceId: string;
+  technicianId: string | null;
+  previousStatus: SupportRequestStatus;
+}
+
+/** Datos que necesitan los avisos: nada de relaciones. */
+type NotifiedSupportRequest = Pick<
+  SupportRequest,
+  'id' | 'status' | 'technicianId'
+>;
+
 @Injectable()
 export class SupportRequestsService {
   private readonly logger = new Logger(SupportRequestsService.name);
@@ -130,8 +154,16 @@ export class SupportRequestsService {
     let created: SupportRequest;
 
     try {
-      created = await this.supportRequestRepository.save(supportRequest);
+      created = await this.dataSource.transaction(async (manager) => {
+        await this.lockEnabledDevice(manager, device.id);
+
+        return manager
+          .withRepository(this.supportRequestRepository)
+          .save(supportRequest);
+      });
     } catch (error) {
+      if (error instanceof HttpException) throw error;
+
       // La unicidad de la solicitud activa la impone el indice parcial de
       // PostgreSQL: no hay un SELECT previo que pudiera perder la carrera
       // contra otra peticion del mismo dispositivo.
@@ -145,9 +177,9 @@ export class SupportRequestsService {
       throw new InternalServerErrorException('Please check server logs');
     }
 
-    // El INSERT es autocommit: al volver de `save` la fila ya es visible por
-    // REST. El aviso queda fuera del try a proposito, para que nunca pueda
-    // acabar convertido en el `500` de arriba.
+    // Al volver de la transaccion la fila ya esta confirmada y visible por REST.
+    // El aviso queda fuera del try a proposito, para que nunca pueda acabar
+    // convertido en el `500` de arriba.
     this.notifyQueueUpdated(created);
 
     return SupportRequestResponseDto.forDevice(created);
@@ -364,8 +396,139 @@ export class SupportRequestsService {
   }
 
   // ---------------------------------------------------------------------------
+  // Eliminacion administrativa (DELETE /devices/:id, DELETE /auth/users/:id)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Cierra como `CANCELLED` las solicitudes abiertas (`WAITING`, `ASSIGNED`,
+   * `ACCEPTED`) de un dispositivo o de un tecnico que se esta eliminando,
+   * DENTRO de la transaccion de la eliminacion. Escribe `closedAt`; el
+   * tecnico, `assignedAt` y `respondedAt` se conservan: es su historial.
+   *
+   * Precondicion: ninguna de ellas tiene una sesion remota viva. La eliminacion
+   * de un dispositivo responde `409` si la tiene; la de un tecnico cierra antes
+   * sus sesiones vivas, lo que deja sus solicitudes `COMPLETED`. Una solicitud
+   * `CANCELLED` con una sesion viva es justo el estado que no debe existir.
+   *
+   * Bloquea las filas con `FOR UPDATE`, en orden de id, antes de escribir: es
+   * el mismo lock que toman la cancelacion desde la tablet y la creacion de la
+   * sesion, asi que ninguna de las dos decide a la vez sobre ellas.
+   *
+   * `noWait`: si otra transaccion tiene bloqueada alguna de esas filas, falla
+   * en el acto (`55P03 lock_not_available`) en vez de esperarla. Lo necesita la
+   * eliminacion de un dispositivo: entra con la fila del dispositivo bloqueada,
+   * y la creacion de una sesion bloquea primero la solicitud y despues el
+   * dispositivo. Esperar formaria un ciclo.
+   *
+   * No avisa a nadie: la transaccion todavia puede deshacerse. Quien llama
+   * avisa con `announceCancellations` DESPUES del commit.
+   */
+  async cancelOpenWithin(
+    manager: EntityManager,
+    owner: SupportRequestOwner,
+    closedAt: Date,
+    { noWait = false }: { noWait?: boolean } = {},
+  ): Promise<CancelledSupportRequest[]> {
+    const query = manager
+      .createQueryBuilder(SupportRequest, 'request')
+      .where('request.status IN (:...open)', {
+        open: [...ACTIVE_SUPPORT_REQUEST_STATUSES],
+      })
+      .orderBy('request.id', 'ASC')
+      .setLock('pessimistic_write');
+
+    if ('deviceId' in owner)
+      query.andWhere('request.deviceId = :deviceId', {
+        deviceId: owner.deviceId,
+      });
+    else
+      query.andWhere('request.technicianId = :technicianId', {
+        technicianId: owner.technicianId,
+      });
+
+    if (noWait) query.setOnLocked('nowait');
+
+    const open = await query.getMany();
+
+    if (open.length === 0) return [];
+
+    await manager
+      .createQueryBuilder()
+      .update(SupportRequest)
+      .set({ status: SupportRequestStatus.CANCELLED, closedAt })
+      .where('id IN (:...ids)', { ids: open.map(({ id }) => id) })
+      .execute();
+
+    return open.map((request) => ({
+      id: request.id,
+      deviceId: request.deviceId,
+      technicianId: request.technicianId,
+      previousStatus: request.status,
+    }));
+  }
+
+  /**
+   * Avisos de `cancelOpenWithin`, una vez confirmada la transaccion. Los mismos
+   * que una cancelacion desde la tablet:
+   *
+   * - desde `WAITING`, `support-request:queue-updated` a todas las consolas
+   *   (cambio la cola comun);
+   * - desde `ASSIGNED`/`ACCEPTED`, `support-request:updated` a su tecnico.
+   *
+   * La tablet no recibe nada: no existe un evento para eso. Lo ve en su
+   * siguiente lectura (`GET /support-requests/current` devuelve `null`) o como
+   * `409` si intenta responder a la solicitud.
+   */
+  announceCancellations(cancelled: readonly CancelledSupportRequest[]): void {
+    for (const request of cancelled) {
+      const notified: NotifiedSupportRequest = {
+        id: request.id,
+        status: SupportRequestStatus.CANCELLED,
+        technicianId: request.technicianId,
+      };
+
+      if (request.previousStatus === SupportRequestStatus.WAITING)
+        this.notifyQueueUpdated(notified);
+      else this.notifyTechnicianUpdated(notified);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Interno
   // ---------------------------------------------------------------------------
+
+  /**
+   * Bloquea con `FOR SHARE` la fila del dispositivo que abre una solicitud y
+   * comprueba que SIGUE habilitado y sin eliminar.
+   *
+   * `@DeviceAuth()` lo comprobo al empezar la peticion, pero sin lock: una
+   * eliminacion o una desactivacion confirmada entre aquella lectura y este
+   * INSERT dejaria una solicitud `WAITING` de un dispositivo que ya no la
+   * puede atender. Las dos bloquean esta fila con `FOR NO KEY UPDATE` antes de
+   * cerrar las solicitudes abiertas:
+   *
+   * - si llegaron antes, aqui se espera a su commit y se lee el estado nuevo;
+   * - si esta llego antes, ellas esperan a este commit y despues VEN la
+   *   solicitud nueva y la cierran.
+   *
+   * Mismos rechazos que `@DeviceAuth()` y que la comprobacion de arriba: para la
+   * tablet es lo mismo que si la eliminacion hubiera llegado antes que ella.
+   */
+  private async lockEnabledDevice(
+    manager: EntityManager,
+    deviceId: string,
+  ): Promise<void> {
+    const current = await manager.findOne(Device, {
+      where: { id: deviceId },
+      lock: { mode: 'pessimistic_read' },
+    });
+
+    if (!current || current.deletedAt)
+      throw new UnauthorizedException('Token not valid');
+
+    if (!current.isActive)
+      throw new ForbiddenException('Device is inactive, talk with an admin');
+  }
 
   /**
    * Transicion pedida por el dispositivo: comprueba la pertenencia y aplica el
@@ -550,7 +713,9 @@ export class SupportRequestsService {
    * eso el error se registra y no se propaga: convertirlo en un `500` haria creer
    * al dispositivo que su respuesta no quedo guardada.
    */
-  private notifyTechnicianUpdated(supportRequest: SupportRequest): void {
+  private notifyTechnicianUpdated(
+    supportRequest: NotifiedSupportRequest,
+  ): void {
     if (!supportRequest.technicianId) return;
 
     const payload: SupportRequestUpdatedPayload = {
@@ -582,7 +747,9 @@ export class SupportRequestsService {
    * del transporte se registra y no se propaga: el estado no se deshace y la
    * respuesta HTTP no cambia.
    */
-  private notifyQueueUpdated(supportRequest: SupportRequest): void {
+  private notifyQueueUpdated(
+    supportRequest: Pick<SupportRequest, 'id' | 'status'>,
+  ): void {
     const payload: SupportRequestQueueUpdatedPayload = {
       supportRequestId: supportRequest.id,
     };
