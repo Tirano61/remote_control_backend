@@ -838,7 +838,10 @@ describe('ningun arranque inicializa ni sincroniza el esquema', () => {
    * (fichero explicito, identidad, TLS). No los importa la aplicacion: lo
    * comprueba la prueba siguiente.
    */
-  const CONSOLE_COMMANDS = ['src/auth/bootstrap-admin-production.ts'];
+  const CONSOLE_COMMANDS = [
+    'src/auth/bootstrap-admin-production.ts',
+    'src/database/schema-migrations/schema-migrations.cli.ts',
+  ];
 
   it('nada en src/ importa la inicializacion, salvo ella misma y los comandos de consola', () => {
     expect(filesMentioning(/schema-bootstrap/)).toEqual(
