@@ -24,6 +24,7 @@
 		"migrate": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/run-migrations.ts",
 		"schema:diff": "node -r tsconfig-paths/register -r ts-node/register scripts/schema-diff.ts",
 		"db:bootstrap:production": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/bootstrap-production-schema.ts",
+		"db:migrate:production": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/migrate-production-schema.ts",
 		"bootstrap:admin": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/bootstrap-admin.ts",
 		"bootstrap:admin:production": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/bootstrap-admin-production.ts",
 		"reset:admin-password": "node -r tsconfig-paths/register -r reflect-metadata -r ts-node/register scripts/reset-admin-password.ts"
