@@ -20,13 +20,20 @@
  * Guia: migrations/README.md.
  */
 
-export type CatalogObjectKind = 'column' | 'index' | 'constraint';
+export type CatalogObjectKind = 'table' | 'column' | 'index' | 'constraint';
 
 export interface CatalogChange {
   readonly kind: CatalogObjectKind;
   /** Tabla del esquema de la conexion (`current_schema()`). */
   readonly table: string;
-  /** Columna, indice o restriccion (CHECK, UNIQUE, clave foranea...). */
+  /**
+   * Columna, indice o restriccion (CHECK, UNIQUE, clave foranea...). Con
+   * `kind: 'table'`, la propia tabla: el mismo nombre que `table`.
+   *
+   * Una tabla que la migracion CREA se declara como `table` (ademas de sus
+   * columnas y restricciones): antes de aplicarla no existe ni tiene dueno, y el
+   * ejecutor pide entonces permiso para crear en el esquema.
+   */
   readonly name: string;
   /** Lo que la migracion hace con el. */
   readonly change: 'adds' | 'drops';
@@ -70,6 +77,97 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         kind: 'constraint',
         table: 'devices',
         name: 'CHK_devices_deleted_inactive',
+        change: 'adds',
+      },
+    ],
+  },
+  {
+    // Inventario de aplicaciones por dispositivo: dos tablas nuevas.
+    name: '20261223_device_application_inventory',
+    file: 'migrations/20261223_device_application_inventory.up.sql',
+    changes: [
+      {
+        kind: 'table',
+        table: 'device_application_inventories',
+        name: 'device_application_inventories',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_application_inventories',
+        name: 'deviceId',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_application_inventories',
+        name: 'reportedAt',
+        change: 'adds',
+      },
+      {
+        kind: 'constraint',
+        table: 'device_application_inventories',
+        name: 'PK_device_application_inventories',
+        change: 'adds',
+      },
+      {
+        kind: 'constraint',
+        table: 'device_application_inventories',
+        name: 'FK_device_application_inventories_device',
+        change: 'adds',
+      },
+      {
+        kind: 'table',
+        table: 'device_applications',
+        name: 'device_applications',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_applications',
+        name: 'deviceId',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_applications',
+        name: 'packageId',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_applications',
+        name: 'installed',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_applications',
+        name: 'versionName',
+        change: 'adds',
+      },
+      {
+        kind: 'column',
+        table: 'device_applications',
+        name: 'versionCode',
+        change: 'adds',
+      },
+      {
+        kind: 'constraint',
+        table: 'device_applications',
+        name: 'PK_device_applications',
+        change: 'adds',
+      },
+      {
+        kind: 'constraint',
+        table: 'device_applications',
+        name: 'CHK_device_applications_version_when_installed',
+        change: 'adds',
+      },
+      {
+        kind: 'constraint',
+        table: 'device_applications',
+        name: 'FK_device_applications_inventory',
         change: 'adds',
       },
     ],
