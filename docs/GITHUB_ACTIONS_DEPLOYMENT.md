@@ -469,7 +469,12 @@ The reviewed SQL of each migration is kept in [migrations/](../migrations/README
 its way back when there is one. Pending for the production database created on
 2026-12-17: `20261222_admin_deletion.up.sql` (deleting users and devices), before the
 release that brings `DELETE /auth/users/:id` and `DELETE /devices/:id`. Its deployment on
-2026-12-23 failed for that reason and went back to `f9e9e80`.
+2026-12-23 failed for that reason and went back to `f9e9e80`. Also pending, before the
+release that brings `PUT /device/applications` and `GET /devices/:id/applications`:
+`20261223_device_application_inventory.up.sql` (two new tables, nothing existing changes),
+with its own [step-by-step procedure](../migrations/README.md#20261223_device_application_inventory-step-by-step).
+The command applies, in order, whichever of the two is still pending; `--check` says
+which.
 
 A further step, when wanted: the role in `DATABASE_URL` without permission to change
 tables.

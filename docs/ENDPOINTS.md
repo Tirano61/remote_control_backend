@@ -103,7 +103,7 @@ user holds **at least one** of those roles. One documented as `role: admin` refu
 | `GET /auth/check-status` | yes | yes | yes |
 | `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password`, `DELETE /auth/users/:id` | yes | 403 | 403 |
 | `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment`, `DELETE /devices/:id` | yes | 403 | 403 |
-| `GET /devices`, `GET /devices/:id` | yes | yes | 403 |
+| `GET /devices`, `GET /devices/:id`, `GET /devices/:id/applications` | yes | yes | 403 |
 | Support requests, remote sessions, history, ice-config (Web) | yes | yes | 403 |
 
 A Device JWT gets `401` in all of them.
@@ -149,9 +149,9 @@ A global `ValidationPipe` runs with `whitelist: true` and
       does not allow the requested transition.
 429 — Rate limit reached. With a code in the endpoints that document one: the
       three public ones that check a secret, PATCH /auth/users/:id/password,
-      POST /device/diagnostics and the two ice-config endpoints. Without a code it
-      comes from the reverse proxy, which has its own limits: treat it as a
-      transient failure of any request.
+      POST /device/diagnostics, PUT /device/applications and the two
+      ice-config endpoints. Without a code it comes from the reverse proxy,
+      which has its own limits: treat it as a transient failure of any request.
 500 — Unexpected server error.
 503 — Only GET /health/ready: this instance cannot serve requests yet.
 ```
@@ -186,6 +186,7 @@ USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
                                      PATCH /auth/users/:id/password
                                      DELETE /auth/users/:id
 DEVICE_NOT_FOUND             404     GET /devices/:id
+                                     GET /devices/:id/applications
                                      PATCH /devices/:id
                                      POST /devices/:id/enrollment
                                      DELETE /devices/:id
@@ -195,6 +196,10 @@ REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
                              429     POST /device/diagnostics
+DEVICE_APPLICATIONS_UNKNOWN_PACKAGE
+                             400     PUT /device/applications
+DEVICE_APPLICATIONS_RATE_LIMITED
+                             429     PUT /device/applications
 ICE_CONFIG_RATE_LIMITED      429     GET /remote-sessions/:id/ice-config
                                      GET /device/remote-sessions/:id/ice-config
 ```
@@ -216,6 +221,8 @@ what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
 `DEVICE_DIAGNOSTICS_RATE_LIMITED` in
 [POST /device/diagnostics](#post-devicediagnostics);
+`DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` and `DEVICE_APPLICATIONS_RATE_LIMITED` in
+[PUT /device/applications](#put-deviceapplications);
 `ICE_CONFIG_RATE_LIMITED` in
 [GET /remote-sessions/:id/ice-config](#get-remote-sessionsidice-config).
 
@@ -1557,6 +1564,140 @@ Errors:
 404 — code DEVICE_NOT_FOUND: device not found, or deleted.
 ```
 
+## GET /devices/:id/applications
+
+```text
+CLIENT: remote_control_web
+```
+
+Authentication:
+User JWT — roles: `admin`, `tecnico`.
+
+Path params:
+
+```text
+id — device UUID
+```
+
+Description:
+The Balanzas Hook applications of one device, as its tablet last reported them with
+[PUT /device/applications](#put-deviceapplications): which are installed and with
+which version, which the tablet checked and did not find, and which it has no
+information about. The names come from the backend's private catalog
+([APPLICATION_CATALOG.md](APPLICATION_CATALOG.md)). The response **never** carries an
+Android package id (`packageId`): those stay between the tablet and the backend.
+
+Request:
+No body, no query parameters.
+
+Response 200 — the device has reported:
+
+```json
+{
+  "status": "REPORTED",
+  "reportedAt": "2026-12-23T15:04:12.345Z",
+  "applications": [
+    { "name": "AgroPen Hook", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "H1", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "Jaguar", "state": "NOT_DETECTED", "versionName": null, "versionCode": null },
+    { "name": "Jaguar BLE", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "Jaguar BT", "state": "INSTALLED", "versionName": "3.4.1", "versionCode": "18" },
+    { "name": "Platos Tester", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "ST Remoto", "state": "INSTALLED", "versionName": "5.1.1", "versionCode": "53" },
+    { "name": "ST7 Mixers", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "X1", "state": "UNKNOWN", "versionName": null, "versionCode": null }
+  ]
+}
+```
+
+(A tablet whose Asistencia remota checks three applications: two installed, one not
+found, and no information about the other six.)
+
+Response 200 — the device never reported:
+
+```json
+{
+  "status": "NEVER_REPORTED",
+  "reportedAt": null,
+  "applications": [
+    { "name": "AgroPen Hook", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "H1", "state": "UNKNOWN", "versionName": null, "versionCode": null }
+  ]
+}
+```
+
+(…one `UNKNOWN` entry per catalog application.)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | `NEVER_REPORTED` or `REPORTED` | Whether the backend ever accepted an inventory from this device. |
+| `reportedAt` | ISO 8601 string, UTC, or `null` | When the backend **received** the inventory shown: the last check. `null` only with `NEVER_REPORTED`. It is the backend's clock, not the tablet's, and it does not say the device is connected (that is `isOnline` in `GET /devices/:id`). |
+| `applications` | array | **One entry per application of the catalog**, sorted by name, whether the device reported it or not. |
+| `applications[].name` | string | Commercial name, from the catalog at the time of this request. Unique in the response: use it as the key. |
+| `applications[].state` | `INSTALLED`, `NOT_DETECTED` or `UNKNOWN` | See below. |
+| `applications[].versionName` | string or `null` | The installed version (`versionName` on Android), e.g. `"3.4.1"`. Only with `INSTALLED`; `null` there means the tablet did not know it. Always `null` otherwise. |
+| `applications[].versionCode` | string or `null` | The build (`versionCode` on Android), as a decimal **string**, e.g. `"18"`. Same rules as `versionName`. |
+
+How to read it:
+
+| `status` | `state` | What to show |
+|---|---|---|
+| `NEVER_REPORTED` | every entry `UNKNOWN` | **No information**: the tablet never sent its applications (its Asistencia remota does not do it yet, or has not done it yet). It does **not** mean the tablet has none. |
+| `REPORTED` | `INSTALLED` | Installed, with `versionName` (`versionCode`) when they are not `null`. |
+| `REPORTED` | `NOT_DETECTED` | The tablet looked for it at `reportedAt` and did not find it. |
+| `REPORTED` | `UNKNOWN` | **No information** about that application: the Asistencia remota of that tablet does not check it (an older version that knows fewer applications). Never show it as not installed. |
+
+An **empty check** is `REPORTED` with no `INSTALLED` entry: the tablet checked and found
+none of the applications it can check. It is not the same as `NEVER_REPORTED`.
+
+Current data or a snapshot:
+
+* The states and versions are a **snapshot**: the last inventory the backend accepted,
+  taken at `reportedAt`. They are not live: an application installed or updated after
+  that shows only when the tablet reports again.
+* There is **no history**: every accepted inventory replaces the previous one entirely.
+  An application that is not checked any more becomes `UNKNOWN`.
+* The **names are current**: they come from the catalog when the request is served. A
+  corrected name shows on every device at once; a new catalog application appears as
+  `UNKNOWN` everywhere until each tablet reports it; one removed from the catalog
+  disappears from the response.
+
+What changes it, and what does not:
+
+| Event | The inventory |
+|---|---|
+| The tablet disconnects, loses its network, the backend restarts | Kept |
+| `PATCH /devices/:id` with `isActive: false` | Kept and readable here. The tablet cannot send a new one until it is enabled again |
+| `DELETE /devices/:id` | This endpoint answers `404 DEVICE_NOT_FOUND`, like every other one for that device. The rows stay in PostgreSQL |
+| Re-enrollment (`POST /devices/:id/enrollment` + activation on a tablet) | Kept, with its `reportedAt`, until the first inventory of the new installation replaces it entirely. Until then it describes the previous installation |
+| A new accepted inventory | Replaced entirely |
+
+Nothing else (support requests, remote sessions, diagnostics, presence) changes it, and
+it changes none of them. It authorizes nothing.
+
+No realtime event: an inventory arriving emits nothing on `/technicians`. Read this
+endpoint when showing the device, and on a manual refresh.
+
+Errors:
+
+```text
+400 — id is not a valid UUID.
+401 — Not authenticated, or a Device JWT.
+403 — Authenticated without role admin/tecnico.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted.
+```
+
+Notes:
+`GET /devices` and `GET /devices/:id` do not carry the inventory: they are unchanged.
+This endpoint is one database read.
+
+PostgreSQL: two tables, `device_application_inventories` (one row per device that ever
+reported: `reportedAt`) and `device_applications` (one row per package of that inventory:
+`packageId`, `installed`, `versionName`, `versionCode`), both deleted in cascade only if
+the device row itself were deleted. Outside production the first start of the version
+creates them; production needs `migrations/20261223_device_application_inventory.up.sql`
+first ([migrations/README.md](../migrations/README.md)).
+
 ## PATCH /devices/:id
 
 ```text
@@ -1830,6 +1971,7 @@ After the `204`:
 | Credential and activation codes | Kept as rows, revoked: none authenticates again |
 | Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `device: { id, publicId, name }`, and the `deviceId` filter still works |
 | Support requests | Open ones: `CANCELLED`. Terminal ones are not touched and keep appearing in `GET /support-requests`, with their `device` block |
+| Application inventory | Kept in PostgreSQL, not readable: `GET /devices/:id/applications` answers `404 DEVICE_NOT_FOUND` |
 
 Nothing is removed from PostgreSQL and no other device is affected.
 
@@ -2356,6 +2498,221 @@ Limitations:
 * the order relies on the backend clock: if the server clock were moved
   backwards, publications would be answered `applied: false` until the clock
   passes the stored `reportedAt` again.
+
+---
+
+# Device applications — Device
+
+Mounted under `/device/applications` and protected with `@DeviceAuth()`. The device and
+the credential always come from the Device JWT; the body accepts no identifier.
+
+## PUT /device/applications
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT. A User JWT (technician or admin) is rejected with `401`.
+
+Description:
+The tablet reports which Balanzas Hook applications it has installed, among the ones its
+version of Asistencia remota can check, and their versions. Each accepted inventory
+**replaces** the previous one of the device entirely. Technicians read it with
+[GET /devices/:id/applications](#get-devicesidapplications).
+
+It is informative only. It authorizes nothing, does not change presence, remote sessions,
+support requests, diagnostics or `updatedAt`, and emits no Socket.IO event.
+
+Request:
+
+```json
+{
+  "applications": [
+    { "packageId": "com.dramirez.jaguar2", "installed": true, "versionName": "3.4.1", "versionCode": "18" },
+    { "packageId": "com.dramirez.st.remoto", "installed": true, "versionName": "5.1.1", "versionCode": "53" },
+    { "packageId": "com.dramirez.yaguar", "installed": false }
+  ]
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `applications` | array of objects | yes | 1–100 entries. No `packageId` may appear twice. |
+| `applications[].packageId` | string | yes | Android package name (`applicationId`): two or more segments separated by `.`, each starting with a letter and followed by letters, digits or `_`; at most 255 characters. **Must be in the backend catalog** (see below). |
+| `applications[].installed` | boolean | yes | `true`: found installed. `false`: checked and not found. JSON `true` / `false` only. |
+| `applications[].versionName` | string or `null` | no | Only with `installed: true`. 1–64 characters of one-line printable text, the same rule as `appVersion` in [POST /device/diagnostics](#post-devicediagnostics) (`"3.4.1"`, `"1.0.25-beta"`). Absent or `null`: unknown. |
+| `applications[].versionCode` | string or `null` | no | Only with `installed: true`. A **string** of decimal digits without leading zeros, at most 19 (`"18"`); a JSON number (`18`) is rejected. Absent or `null`: unknown. |
+
+What to send, every time:
+
+* **One entry per package that this version of Asistencia remota declares** in its
+  manifest (`<queries><package android:name="…"/></queries>`), and only those.
+* For each: `PackageManager.getPackageInfo(packageId, 0)`. If it answers, `installed:
+  true` with `versionName` (it may be `null` on Android: send `null`) and `versionCode`
+  (`longVersionCode`, or `versionCode` before API 28, as a decimal string). If it throws
+  `NameNotFoundException`, `installed: false` with no version.
+* Never a package the version does not declare, a commercial name, a device id or a time.
+  A package the version does not declare is shown to technicians as `UNKNOWN` ("no
+  information"), which is the truth; leaving out one it **does** declare also makes it
+  `UNKNOWN`.
+
+Any property that is not in the table makes the whole request fail with `400`, including
+`name`, `deviceId`, `publicId` or `reportedAt`. There is no implicit conversion:
+`"true"` is not a boolean and `18` is not a `versionCode`.
+
+The packages: only those of the backend's private catalog are accepted
+([APPLICATION_CATALOG.md](APPLICATION_CATALOG.md)). The tablet is never sent the catalog;
+each version of Asistencia remota carries the packages it checks, and every one of them
+must be in the catalog when that version is released — see
+[Coordination with Asistencia remota](APPLICATION_CATALOG.md#coordination-with-asistencia-remota).
+
+Response 200 — stored:
+
+```json
+{
+  "applied": true,
+  "reportedAt": "2026-12-23T15:04:12.345Z"
+}
+```
+
+`reportedAt` is the backend's reception time of this inventory, now the one technicians
+see.
+
+Response 200 — superseded:
+
+```json
+{
+  "applied": false,
+  "reportedAt": "2026-12-23T15:04:12.468Z"
+}
+```
+
+`applied: false` means **nothing of this inventory was stored**, because the backend had
+already stored one it received **later** (see Ordering below); `reportedAt` is the
+reception time of that newer one. It is not an error and must not be retried.
+
+Neither response carries packages, names or anything of the catalog.
+
+Errors:
+
+```text
+400 — A field failed validation, an unknown property was sent, the list is empty
+      or has more than 100 entries, a packageId is repeated, a version comes with
+      installed: false, or the body is not a JSON object. Nothing was stored.
+400 — code DEVICE_APPLICATIONS_UNKNOWN_PACKAGE: one or more packages are not in
+      the backend catalog. Nothing was stored, not even the known ones.
+401 — Device JWT missing, invalid, expired or of the wrong type; a User JWT;
+      device deactivated or deleted; credential revoked by a re-enrollment. Also
+      when the deactivation or re-enrollment was confirmed while this request was
+      waiting to write: nothing was stored.
+413 — The body is larger than 100 kB. 100 entries at their maximum sizes take
+      less than 60 kB.
+429 — code DEVICE_APPLICATIONS_RATE_LIMITED: too many inventories from this
+      device. Nothing was stored.
+500 — The backend could not confirm the write (PostgreSQL unavailable or
+      failing). Treat it as not stored; sending it again is safe.
+```
+
+Only a `200` was processed, and only `applied: true` stored something.
+
+`DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` body:
+
+```json
+{
+  "statusCode": 400,
+  "code": "DEVICE_APPLICATIONS_UNKNOWN_PACKAGE",
+  "message": "Unknown application packages",
+  "error": "Bad Request",
+  "unknownPackageIds": ["com.example.other"]
+}
+```
+
+`unknownPackageIds` repeats the packages of **this request** that the catalog does not
+have; it says nothing about the rest of the catalog. Sending the same inventory again
+fails the same way: it is a mismatch between this build of Asistencia remota and the
+backend, to be logged, not retried. The device's stored inventory stays as it was.
+
+The `401` carries no `code` and is handled like on every other Device JWT route: renew the
+token through `POST /device-auth/login`.
+
+`429` body:
+
+```json
+{
+  "statusCode": 429,
+  "code": "DEVICE_APPLICATIONS_RATE_LIMITED",
+  "message": "Too many application inventories",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 6
+}
+```
+
+`retryAfterSeconds` (integer, at least `1`) is when the next inventory would be accepted.
+There is no `Retry-After` header.
+
+Notes:
+
+Identity. The device whose inventory is replaced is the one of the Device JWT (`sub`),
+and the write is authorized by the credential of that token. Nothing in the URL or the
+body can point at another device.
+
+Replace, not merge:
+
+* the stored inventory becomes exactly this one: packages it does not carry are no longer
+  known (`UNKNOWN`), whatever an earlier inventory said;
+* sending the same inventory again is safe: it stores the same packages and moves
+  `reportedAt`;
+* `reportedAt` is taken from the **backend's clock** when it starts processing the
+  authenticated request.
+
+Ordering and concurrency:
+
+* Inventories of the same device are serialized on its database row. An inventory is
+  stored only if the stored one was not received **after** it. Since each one replaces
+  the previous entirely, the result is always the **last one received**, whatever order
+  they reach the database in.
+* One received earlier that reaches the database later (it waited for the row, the
+  network delayed it, the client retried) is discarded whole with `applied: false`.
+* Two received in the same millisecond cannot be ordered; the one that writes last wins.
+* A reader never sees half an inventory: the replacement is one transaction, and
+  `GET /devices/:id/applications` reads it in one statement.
+
+Revocation. As for diagnostics, the write re-checks the authorization when it writes:
+inside its transaction it locks the device row (`SELECT ... FOR NO KEY UPDATE`, the lock
+that deactivation, re-enrollment and deletion take first) and then re-reads that the
+device is active and that the token's credential is still the current one.
+
+* A deactivation, re-enrollment or deletion that committed before the inventory got the
+  row: `401`, nothing stored.
+* An inventory that got the row first is stored, and the revocation waits for it.
+* Revocation does not erase the stored inventory.
+
+Expected frequency (contract for `remote_control_device`):
+
+* send after every successful `POST /device-auth/login`, and when the tablet learns that
+  one of the packages it checks was installed, updated or removed, with a client-side
+  limit;
+* do not send on a timer, on Socket.IO heartbeats, per video frame or per remote-control
+  command;
+* the backend never asks for an inventory: there is no event for it.
+
+Server-side limit, per device: 10 inventories in a burst, then one every 6 s, in the
+memory of the backend instance (a restart resets it). On `429`, check again later and send
+the latest result.
+
+Older versions of Asistencia remota, which do not call this endpoint, are not affected:
+their devices stay `NEVER_REPORTED`.
+
+Failures. If PostgreSQL fails, the transaction is rolled back (the previous inventory
+stays whole) and the answer is `500`. The error is logged without the driver's message,
+the query or its parameters.
+
+Limitations:
+
+* only the last inventory is kept; there is no history;
+* the rate limit, like presence, assumes a single backend instance;
+* the order relies on the backend clock, as for diagnostics.
 
 ---
 
@@ -3759,6 +4116,27 @@ SYSTEM      Closed automatically by the backend: a CONNECTING session reached
             can request it. See the automatic close and "Revocation" in
             REALTIME.md.
 ```
+
+### DeviceApplicationInventoryStatus
+
+```text
+NEVER_REPORTED  The backend never accepted an application inventory from the
+                device: no information at all.
+REPORTED        It has one, received at reportedAt.
+```
+
+Returned by `GET /devices/:id/applications`.
+
+### DeviceApplicationState
+
+```text
+INSTALLED     The last inventory found the application installed.
+NOT_DETECTED  The last inventory checked it and did not find it.
+UNKNOWN       No information: there is no inventory, or the last one did not
+              check this application. Never "not installed".
+```
+
+Returned by `GET /devices/:id/applications`.
 
 ### ValidRoles
 

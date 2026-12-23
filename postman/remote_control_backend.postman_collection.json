@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "846f6c90-5271-4858-83c8-d616d8da10ab",
     "name": "remote_control_backend",
-    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\nOptional, any time: \"Delete user\" (01, on the user Register user created) and\n\"Create device to delete\" + \"Delete device\" (02, on a device of their own). Neither\ntouches what the flow uses.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.\n\n{{userToken}} has to be an administrator's to manage users and devices (Register\nuser, List users, Deactivate/Reactivate user, Change user password, Delete user, Create device,\nUpdate device, Generate enrollment, Create device to delete, Delete device). A technician's is\nenough for everything else.",
+    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, any time after step 05: \"Report applications\" (08 - Device\napplications). \"Get device applications\" then shows them.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\nOptional, any time: \"Delete user\" (01, on the user Register user created) and\n\"Create device to delete\" + \"Delete device\" (02, on a device of their own). Neither\ntouches what the flow uses.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.\n\n{{userToken}} has to be an administrator's to manage users and devices (Register\nuser, List users, Deactivate/Reactivate user, Change user password, Delete user, Create device,\nUpdate device, Generate enrollment, Create device to delete, Delete device). A technician's is\nenough for everything else.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -2445,7 +2445,162 @@
       ]
     },
     {
-      "name": "08 - Health",
+      "name": "08 - Device applications",
+      "description": "Device JWT for Report applications, User JWT for Get device applications. The\nBalanzas Hook applications installed on the tablet, reported by the tablet\nitself and read by the console. Optional: not a step of the end-to-end flow.\nRun it any time after \"Device login\".",
+      "item": [
+        {
+          "name": "Report applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('Response says whether it was stored, and when', function () {",
+                  "    pm.expect(Object.keys(body).sort()).to.eql(['applied', 'reportedAt']);",
+                  "    pm.expect(body.applied).to.be.a('boolean');",
+                  "    pm.expect(new Date(body.reportedAt).toISOString()).to.eql(body.reportedAt);",
+                  "  });",
+                  "}",
+                  "",
+                  "// A package that is not in the backend catalog: nothing was stored.",
+                  "if (pm.response.code === 400 && pm.response.json().code !== undefined) {",
+                  "  pm.test('A 400 with a code is DEVICE_APPLICATIONS_UNKNOWN_PACKAGE', function () {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.code).to.eql('DEVICE_APPLICATIONS_UNKNOWN_PACKAGE');",
+                  "    pm.expect(Array.isArray(body.unknownPackageIds)).to.eql(true);",
+                  "  });",
+                  "}",
+                  "",
+                  "// Too many inventories from this device: nothing was stored.",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('A 429 carries DEVICE_APPLICATIONS_RATE_LIMITED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('DEVICE_APPLICATIONS_RATE_LIMITED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{deviceToken}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/device/applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "applications"
+              ]
+            },
+            "description": "The tablet reports which Balanzas Hook applications it has installed, among\nthe ones its version of Asistencia remota checks. Device JWT only: a User JWT\nanswers 401. The device is the one of the token; the body accepts no id.\n\nOne entry per package the app declares in <queries>: installed true (with\nversionName and versionCode as a string, both optional) or false (no\nversion). Only packages of the backend's private catalog are accepted:\nanother one answers 400 code DEVICE_APPLICATIONS_UNKNOWN_PACKAGE and nothing\nis stored. Each accepted inventory replaces the previous one entirely.\n\nAnswers 200 with applied: true and reportedAt, or applied: false (nothing\nstored) when an inventory received later was already stored. 429 code\nDEVICE_APPLICATIONS_RATE_LIMITED after 10 in a burst (then one every 6 s).\nGet device applications shows the result. See docs/ENDPOINTS.md.\n\nIt sets no environment variable.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"applications\": [\n    { \"packageId\": \"com.dramirez.jaguar2\", \"installed\": true, \"versionName\": \"3.4.1\", \"versionCode\": \"18\" },\n    { \"packageId\": \"com.dramirez.st.remoto\", \"installed\": true, \"versionName\": \"5.1.1\", \"versionCode\": \"53\" },\n    { \"packageId\": \"com.dramirez.yaguar\", \"installed\": false }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get device applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('status and reportedAt agree', function () {",
+                  "    pm.expect(['NEVER_REPORTED', 'REPORTED']).to.include(body.status);",
+                  "    if (body.status === 'NEVER_REPORTED') {",
+                  "      pm.expect(body.reportedAt).to.eql(null);",
+                  "    } else {",
+                  "      pm.expect(new Date(body.reportedAt).toISOString()).to.eql(body.reportedAt);",
+                  "    }",
+                  "  });",
+                  "",
+                  "  pm.test('One entry per catalog application, with a state', function () {",
+                  "    pm.expect(body.applications.length > 0).to.eql(true);",
+                  "    for (const application of body.applications) {",
+                  "      pm.expect(Object.keys(application).sort()).to.eql(['name', 'state', 'versionCode', 'versionName']);",
+                  "      pm.expect(['INSTALLED', 'NOT_DETECTED', 'UNKNOWN']).to.include(application.state);",
+                  "      if (application.state !== 'INSTALLED') {",
+                  "        pm.expect(application.versionName, application.name).to.eql(null);",
+                  "        pm.expect(application.versionCode, application.name).to.eql(null);",
+                  "      }",
+                  "      if (body.status === 'NEVER_REPORTED') {",
+                  "        pm.expect(application.state, application.name).to.eql('UNKNOWN');",
+                  "      }",
+                  "    }",
+                  "  });",
+                  "",
+                  "  pm.test('No Android package id in the response', function () {",
+                  "    pm.expect(/packageId|com\\.dramirez/.test(pm.response.text())).to.eql(false);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/devices/{{deviceId}}/applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "devices",
+                "{{deviceId}}",
+                "applications"
+              ]
+            },
+            "description": "The application inventory of the device, for admin and tecnico: one entry per\napplication of the catalog, by commercial name, with INSTALLED (and its\nversion), NOT_DETECTED or UNKNOWN (no information). status NEVER_REPORTED\n(reportedAt null) until the tablet reports. Never carries Android package\nids. A non-UUID id returns 400; a deleted device 404 DEVICE_NOT_FOUND.\n\nRun Report applications first to see it REPORTED. It sets no environment\nvariable."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "09 - Health",
       "description": "Public. For whoever runs the backend; not part of the end-to-end flow.",
       "item": [
         {
