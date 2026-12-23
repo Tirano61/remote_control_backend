@@ -182,6 +182,8 @@ describe('Seguridad de la API (PostgreSQL real)', () => {
 
       // Si aparece una ruta nueva aqui, o falta una, es una decision.
       expect(await forbidden(technician.token)).toEqual([
+        'delete /auth/users/:id',
+        'delete /devices/:id',
         'get /auth/users',
         'patch /auth/users/:id',
         'patch /auth/users/:id/password',

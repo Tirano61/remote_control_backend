@@ -1,12 +1,12 @@
 import {
   BadRequestException,
   Injectable,
-  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { randomInt } from 'crypto';
 import * as bcrypt from 'bcrypt';
+import { DeviceNotFoundException } from './device-administration.errors';
 import { ActivateDeviceDto } from './dto/activate-device.dto';
 import { DevicesService } from './devices.service';
 import { Device } from './entities/device.entity';
@@ -109,8 +109,9 @@ export class DeviceEnrollmentService {
         lock: { mode: 'for_no_key_update' },
       });
 
-      if (!device)
-        throw new NotFoundException(`Device with id ${deviceId} not found`);
+      // Una eliminacion confirmada mientras se calculaba el hash: el codigo no
+      // llega a guardarse.
+      if (!device || device.deletedAt) throw new DeviceNotFoundException();
 
       this.assertEnrollable(device);
 
@@ -209,7 +210,9 @@ export class DeviceEnrollmentService {
     });
 
     // El publicId es un identificador, no una credencial: conocerlo no alcanza.
-    if (!device || !device.isActive) {
+    // Un dispositivo eliminado esta inactivo (lo garantiza un CHECK) y ademas
+    // sin codigos pendientes; se nombra igual para que la regla sea explicita.
+    if (!device || device.deletedAt || !device.isActive) {
       await this.burnVerificationTime(code);
       return null;
     }

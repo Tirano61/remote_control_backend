@@ -101,6 +101,7 @@ const deviceA: Device = {
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -234,13 +235,19 @@ describe('support-request:queue-updated hacia todos los tecnicos (Socket.IO)', (
     createQueryBuilder: createUpdateBuilder,
     // Una copia, como haria TypeORM: el UPDATE posterior no la modifica.
     findOne: (
-      _entity: unknown,
+      entity: unknown,
       { where }: { where: { id: string; deviceId?: string } },
     ) => {
+      // El alta bloquea el dispositivo (FOR SHARE) y vuelve a leerlo.
+      if (entity === Device)
+        return Promise.resolve(where.id === DEVICE_A_ID ? deviceA : null);
+
       const row = findRow(where);
 
       return Promise.resolve(row ? { ...row } : null);
     },
+    // El repositorio ligado a la transaccion es el mismo doble.
+    withRepository: <T>(target: T) => target,
     // Aqui no existe ninguna RemoteSession: el aviso no depende de ella.
     exists: () => Promise.resolve(false),
   };

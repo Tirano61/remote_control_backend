@@ -1,13 +1,18 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { GetUser } from '../auth/decorators/get-user.decorator';
+import { User } from '../auth/entities/user.entity';
 import { ValidRoles } from '../auth/interfaces/valid-roles';
 import { DeviceEnrollmentService } from './device-enrollment.service';
 import { DevicesService } from './devices.service';
@@ -19,9 +24,9 @@ import { UpdateDeviceDto } from './dto/update-device.dto';
  * identidad y nunca entra por aqui.
  *
  * Leer es de cualquier tecnico: lo necesita para asistir. Administrar (crear,
- * editar, habilitar, deshabilitar y enrolar) es solo de `admin`: cada ruta que
- * escribe lleva su propio `@Auth(ValidRoles.admin)`, que prevalece sobre el del
- * controlador.
+ * editar, habilitar, deshabilitar, enrolar y eliminar) es solo de `admin`: cada
+ * ruta que escribe lleva su propio `@Auth(ValidRoles.admin)`, que prevalece
+ * sobre el del controlador.
  */
 @Controller('devices')
 @Auth(ValidRoles.admin, ValidRoles.tecnico)
@@ -69,5 +74,21 @@ export class DevicesController {
   @Auth(ValidRoles.admin)
   createEnrollment(@Param('id', ParseUUIDPipe) id: string) {
     return this.deviceEnrollmentService.createEnrollmentCode(id);
+  }
+
+  /**
+   * Elimina un dispositivo: borrado logico que conserva su historial, revoca
+   * todo lo que tenia la tablet y la desconecta. Ver `DevicesService.remove`.
+   *
+   * `204` sin cuerpo. El administrador sale del token, solo para el registro.
+   */
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Auth(ValidRoles.admin)
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @GetUser() admin: User,
+  ): Promise<void> {
+    return this.devicesService.remove(id, admin);
   }
 }

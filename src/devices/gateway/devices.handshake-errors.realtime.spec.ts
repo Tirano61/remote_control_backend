@@ -1,6 +1,7 @@
 import { INestApplication, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { RemoteSessionsService } from '../../remote-sessions/remote-sessions.service';
+import { SupportRequestsService } from '../../support-requests/support-requests.service';
 import { IdentityRevocationService } from '../../revocation/identity-revocation.service';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -242,6 +243,8 @@ describe('DevicesGateway — connect_error por Socket.IO real', () => {
         DeviceAuthService,
         DeviceCredentialsService,
         DevicesService,
+        // Solo lo usa la eliminacion, que no se ejercita aqui.
+        { provide: SupportRequestsService, useValue: {} },
         // Desactivar cierra las sesiones vivas en la misma transaccion; aqui no
         // hay ninguna (eso se prueba contra PostgreSQL en test/revocation).
         {
@@ -311,6 +314,7 @@ describe('DevicesGateway — connect_error por Socket.IO real', () => {
       diagnosticsBatteryLevel: null,
       diagnosticsIsCharging: null,
       diagnosticsReportedAt: null,
+      deletedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

@@ -282,7 +282,9 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
     expect(output).toContain(
       'Ready: the database is empty and every check passed. Nothing was changed.',
     );
-    expect(output).toContain('25 statements, in one transaction:');
+    // 26 desde la eliminacion administrativa: `IDX_users_email_live` sustituye
+    // a la unicidad global del email.
+    expect(output).toContain('26 statements, in one transaction:');
     expect(output).toContain('1. CREATE EXTENSION IF NOT EXISTS "uuid-ossp";');
     expect(output).toContain(
       'vs development:    same server, another database',
@@ -404,7 +406,7 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
       );
       expect(execution.output).toContain('Pending (TypeORM):   0 statement(s)');
 
-      expect(plan).toHaveLength(25);
+      expect(plan).toHaveLength(26);
       expect(ddlOf(execution.statements).map((sql) => sql.trim())).toEqual(
         plan,
       );
@@ -564,7 +566,7 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
         'Foreign keys:        7, referenced table and ON DELETE checked',
       );
       expect(output).toContain(
-        'Indexes:             11 (5 unique, 5 partial, conditions checked)',
+        'Indexes:             12 (6 unique, 6 partial, conditions checked)',
       );
       expect(ddlOf(statements)).toEqual([]);
     });

@@ -66,8 +66,9 @@ that change is rejected with `401` from then on, **even after the account is
 active again**. The user has to log in again. Clients do not need to read
 anything from the token for this; they only see `401`. The same happens when an
 `admin` sets a new password for the account (`PATCH /auth/users/:id/password`,
-the admin's own account included), and to an administrator whose password is
-reset from the console (`npm run reset:admin-password`).
+the admin's own account included), to an administrator whose password is
+reset from the console (`npm run reset:admin-password`), and to an account an
+`admin` deletes (`DELETE /auth/users/:id`), for good.
 
 ### Roles
 
@@ -90,7 +91,8 @@ that already exists. An `admin` can deactivate and reactivate an account through
 `PATCH /auth/users/:id`; deactivating it revokes its access immediately. An
 `admin` can also set a new password for any account through
 `PATCH /auth/users/:id/password`, which revokes everything the account obtained
-with the previous one.
+with the previous one, and delete an account other than their own through
+`DELETE /auth/users/:id`.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
 user holds **at least one** of those roles. One documented as `role: admin` refuses a
@@ -99,8 +101,8 @@ user holds **at least one** of those roles. One documented as `role: admin` refu
 | User JWT | `admin` | `tecnico` | `sales`, `user` |
 |---|---|---|---|
 | `GET /auth/check-status` | yes | yes | yes |
-| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password` | yes | 403 | 403 |
-| `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` | yes | 403 | 403 |
+| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password`, `DELETE /auth/users/:id` | yes | 403 | 403 |
+| `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment`, `DELETE /devices/:id` | yes | 403 | 403 |
 | `GET /devices`, `GET /devices/:id` | yes | yes | 403 |
 | Support requests, remote sessions, history, ice-config (Web) | yes | yes | 403 |
 
@@ -172,9 +174,23 @@ AUTH_RATE_LIMITED            429     POST /auth/login
                                      PATCH /auth/users/:id/password
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
 USER_EMAIL_TAKEN             400     POST /auth/register
+USER_NOT_FOUND               404     PATCH /auth/users/:id
+                                     PATCH /auth/users/:id/password
+                                     DELETE /auth/users/:id
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
+USER_SELF_DELETION           409     DELETE /auth/users/:id
+LAST_ACTIVE_ADMIN            409     DELETE /auth/users/:id
+                                     PATCH /auth/users/:id
+LAST_USER                    409     DELETE /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
                                      PATCH /auth/users/:id/password
+                                     DELETE /auth/users/:id
+DEVICE_NOT_FOUND             404     GET /devices/:id
+                                     PATCH /devices/:id
+                                     POST /devices/:id/enrollment
+                                     DELETE /devices/:id
+DEVICE_ACTIVE_ASSISTANCE     409     DELETE /devices/:id
+DEVICE_REVOCATION_INCOMPLETE 500     DELETE /devices/:id
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
@@ -192,6 +208,10 @@ other error response has no `code` field. `AUTH_RATE_LIMITED` is explained in
 [PATCH /auth/users/:id](#patch-authusersid);
 what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
 [PATCH /auth/users/:id/password](#patch-authusersidpassword);
+`USER_NOT_FOUND`, `USER_SELF_DELETION`, `LAST_ACTIVE_ADMIN` and `LAST_USER` in
+[DELETE /auth/users/:id](#delete-authusersid);
+`DEVICE_NOT_FOUND`, `DEVICE_ACTIVE_ASSISTANCE` and `DEVICE_REVOCATION_INCOMPLETE` in
+[DELETE /devices/:id](#delete-devicesid);
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
 `DEVICE_DIAGNOSTICS_RATE_LIMITED` in
@@ -414,9 +434,13 @@ characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
 
 Listing the accounts is `GET /auth/users`; deactivating and reactivating one is
 `PATCH /auth/users/:id`; giving one a new password is
-`PATCH /auth/users/:id/password`. Changing the roles, email or name of an existing
-account, or deleting it, is not exposed through the API: a wrong email or role is
-corrected by deactivating the account and creating another, with another email.
+`PATCH /auth/users/:id/password`; deleting one is `DELETE /auth/users/:id`.
+Changing the roles, email or name of an existing account is not exposed through the
+API: a wrong email or role is corrected by deleting the account and creating it again.
+
+The email of a **deleted** account is free: registering it again answers `201` and
+creates a new account (another `id`, nothing inherited). `USER_EMAIL_TAKEN` only counts
+accounts that are not deleted.
 
 ## POST /auth/login
 
@@ -473,7 +497,9 @@ Errors:
 
 Notes:
 An inactive user cannot log in. Wrong password and unknown email answer the
-same `401`, and take the same time.
+same `401`, and take the same time. The email of a deleted account answers that
+same `401`; if a new account was created with that email, it is the one that logs
+in.
 
 `email` is compared exactly, and it is stored in lower case: written with upper case
 it answers `401`. Clients should send it in lower case.
@@ -551,7 +577,8 @@ User JWT — role: `admin`.
 
 Description:
 The registered accounts, filtered, sorted and paginated by PostgreSQL. Active and
-inactive ones, the caller included.
+inactive ones, the caller included. Deleted accounts (`DELETE /auth/users/:id`) are
+never listed, and `total` does not count them.
 
 Query params (all optional, combined with AND):
 
@@ -685,9 +712,12 @@ Errors:
       superseded) while the request was being processed.
 403 — Authenticated without the admin role (tecnico, sales, user). Also if the
       caller lost the admin role while the request was being processed.
-404 — User not found.
+404 — code USER_NOT_FOUND: user not found, or deleted (a deleted account is
+      never reactivated).
 409 — code USER_SELF_DEACTIVATION: an admin tried to deactivate their own
       account. Nothing is applied.
+409 — code LAST_ACTIVE_ADMIN: deactivating that administrator would leave no
+      active administrator. Nothing is applied. Defensive: see below.
 500 — The database failed: nothing was applied (the account keeps its state,
       no session was closed, no connection was cut). Retrying is safe.
 500 — code USER_REVOCATION_INCOMPLETE: the change WAS saved and the live
@@ -739,7 +769,12 @@ reactivate an account that is already active               200, nothing happens
 Because nobody can deactivate themselves and the caller must be an active
 `admin` (checked with its row locked), there is always at least one active
 `admin`: two admins deactivating each other at the same time end with one
-`200` and one `401`.
+`200` and one `401`. The backend also counts the remaining active administrators
+before deactivating one (`409 LAST_ACTIVE_ADMIN`), which those two rules make
+unreachable today; deactivations and deletions of users take the same lock first,
+so they never run at the same time and that count cannot go stale. The body of
+`LAST_ACTIVE_ADMIN` and of `USER_NOT_FOUND` is in
+[DELETE /auth/users/:id](#delete-authusersid).
 
 Reactivation (`isActive: true` on an inactive account) also advances the token
 generation, so **no token issued before the deactivation works again**. The
@@ -824,7 +859,7 @@ Errors, in the order they are checked:
       any other property, adminPassword included; a body that is not a JSON
       object), or id is not a valid UUID. The `message` array names the rules,
       never the values sent.
-404 — User not found.
+404 — code USER_NOT_FOUND: user not found, or deleted.
 401 — The calling admin was deactivated, or its token superseded (its own
       password changed, for example), while the request was being processed.
 403 — The calling admin lost the admin role while the request was being
@@ -957,12 +992,194 @@ Every change is logged on the server with the time, the id of the account, the i
 the admin and those of the closed sessions. The request body is never logged, nor
 any password, hash, email or token.
 
+## DELETE /auth/users/:id
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deletes a user account: a technician, another administrator or an account without a
+technician role, active or inactive. It is for accounts that must not exist any more (a
+person who left, an account created by mistake). To suspend someone for a while,
+deactivate the account instead ([PATCH /auth/users/:id](#patch-authusersid)): **a deleted
+account cannot be restored through the API.**
+
+It is also a **revocation**, like a deactivation: when the request answers `204`, the
+account has lost every form of access (tokens, sockets, its live remote session).
+
+It is a **logical deletion**: the row stays in PostgreSQL, marked as deleted, so the
+history of assistances keeps pointing to it. See
+[What is deleted and what is kept](#what-is-deleted-and-what-is-kept-accounts).
+
+Path params:
+
+```text
+id — user UUID. Never the caller's own account.
+```
+
+Request:
+No body. The administrator who deletes is always the owner of the token; a body, if one
+is sent, is ignored.
+
+Response 204:
+No body.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated: token missing, invalid, expired or superseded. A Device
+      JWT is never accepted here.
+403 — Authenticated without the admin role (tecnico, sales, user).
+400 — id is not a valid UUID.
+404 — code USER_NOT_FOUND: no account has that id, or it is already deleted.
+401 — The calling admin was deactivated or deleted, or its token superseded, while
+      the request was being processed.
+403 — The calling admin lost the admin role while the request was being processed.
+409 — code USER_SELF_DELETION: an admin tried to delete their own account.
+409 — code LAST_ACTIVE_ADMIN: no active administrator would be left.
+409 — code LAST_USER: no account would be left.
+500 — The database failed: nothing was applied (the account, its sessions, its
+      support requests and its connections are as they were). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the account WAS deleted, but part of the
+      realtime revocation failed. Repeat the request (see Notes).
+```
+
+Exact bodies of the errors with a code. Clients branch on `code`; `message` is not part
+of the contract.
+
+```json
+{ "statusCode": 404, "code": "USER_NOT_FOUND", "message": "User not found", "error": "Not Found" }
+```
+
+```json
+{ "statusCode": 409, "code": "USER_SELF_DELETION", "message": "An administrator cannot delete their own account", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 409, "code": "LAST_ACTIVE_ADMIN", "message": "The system must keep at least one active administrator", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 409, "code": "LAST_USER", "message": "The system must keep at least one account", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 500, "code": "USER_REVOCATION_INCOMPLETE", "message": "The change was saved, but realtime revocation could not be fully applied. Repeat the request.", "error": "Internal Server Error" }
+```
+
+`LAST_ACTIVE_ADMIN` and `LAST_USER` cannot be produced through the API with the current
+rules: the caller has to be an active `admin` (checked with its row locked) and is never
+the account deleted, so at least the caller remains. The backend checks them anyway,
+inside the transaction, so that this guarantee does not rest on those two rules alone.
+The web app handles them like any other `409` with a code: nothing changed.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction:
+   - the transaction takes the lock of the set of accounts: deletions and deactivations
+     of users never run at the same time, whichever accounts they touch;
+   - the account row and the calling admin's row are locked (the lock of
+     `PATCH /auth/users/:id` and of the password change), and the admin is checked
+     again: still active, still `admin`, same token generation;
+   - every live remote session of the account as a technician (`CONNECTING` or
+     `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support request becomes
+     `COMPLETED`;
+   - every support request `ASSIGNED` or `ACCEPTED` to the account that has no session
+     becomes `CANCELLED`, with `closedAt` set. `technicianId`, `assignedAt` and
+     `respondedAt` are kept;
+   - the account is marked deleted and inactive, its token generation is advanced and
+     its stored password is replaced by a value that matches no password.
+
+   Either all of that commits or nothing does.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to both
+   sides of each closed session, and then every open `/technicians` socket of the
+   account is **force-closed**. Handshakes, joins and signaling messages that were
+   already in flight are refused. See "User deletion" in
+   [REALTIME.md](REALTIME.md#user-deletion).
+
+After the `204`:
+
+* every REST call with any token of the account answers `401`, `GET /auth/check-status`
+  included, and so does every Socket.IO handshake;
+* `POST /auth/login` with its email answers `401`, the same answer as a wrong password;
+* `GET /auth/users` does not list it, and its id answers `404 USER_NOT_FOUND` on
+  `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password` and `DELETE`: a deleted
+  account is never reactivated and never gets a password again;
+* its email is free: `POST /auth/register` can create a new account with it. The new
+  account has another id and inherits nothing;
+* a `POST /remote-sessions` that was in progress with its token waits for the deletion
+  and answers `401`; one that committed first has its session closed by the deletion,
+  with `SYSTEM`;
+* the tablets of the closed sessions received `remote-session:closed` and stay
+  connected and `ONLINE`;
+* the tablet of a cancelled support request receives **no event** (there is none for
+  this). It sees the change on its next read: `GET /support-requests/current` answers
+  `supportRequest: null`, and accepting, rejecting or cancelling it answers `409`. It can
+  ask for assistance again at once.
+
+### What is deleted and what is kept (accounts)
+
+| | |
+|---|---|
+| The account row | Kept, marked deleted: `id`, `email`, `fullName`, `roles` and dates stay. No endpoint returns it any more, except as the technician of the history |
+| Password | Replaced by a value that matches no password |
+| Tokens and sockets | Invalid from the `204` on |
+| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `technician: { id, name }`, and an `admin` can still filter by that `technicianId` |
+| Live remote session | Closed, `endedBy: "SYSTEM"`; its request `COMPLETED` |
+| Support requests | `ASSIGNED`/`ACCEPTED` without session: `CANCELLED`. `WAITING` ones have no technician and are not touched; terminal ones are not touched |
+
+Nothing is removed from PostgreSQL and no other account is affected.
+
+Concurrency:
+
+* Two admins deleting the same account at the same time: one `204`, the other
+  `404 USER_NOT_FOUND`.
+* Two admins deleting each other at the same time: one `204`, the other `401` (its own
+  account was deleted first). An active administrator always remains.
+* A deletion and a deactivation (`PATCH /auth/users/:id`), even of different accounts:
+  the second waits for the first, and then sees what the first did.
+* A deletion and a password change of the same account wait for each other on its row.
+
+After `500 USER_REVOCATION_INCOMPLETE`:
+the account is already deleted. Repeating the `DELETE` does not delete anything again: it
+applies the realtime revocation again and answers `404 USER_NOT_FOUND` once it is
+complete (or `500 USER_REVOCATION_INCOMPLETE` again if it fails again).
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                              remove the account from the list (or read GET /auth/users again).
+404 USER_NOT_FOUND               it does not exist any more (another admin deleted it): reload the list.
+409 USER_SELF_DELETION           do not offer deleting one's own account.
+409 LAST_ACTIVE_ADMIN, LAST_USER show the message; nothing changed.
+400                              a malformed id; nothing changed.
+401                              the session is over, as on any endpoint.
+403                              a lost admin role, as on any administrative endpoint.
+500 USER_REVOCATION_INCOMPLETE   the account is deleted; offer to repeat.
+500 without a code               nothing changed; retrying is safe.
+```
+
+There is no limit of attempts: deleting does not hash anything, and an account is deleted
+only once.
+
+Every deletion is logged on the server with the time, the id of the account, the id of
+the admin and those of the closed sessions and cancelled requests. Never an email, a
+name, a password, a hash or a token.
+
 ---
 
 # Devices administration — Web
 
 Reading devices is for `admin` and `tecnico`. Managing them — creating, editing,
-enabling, disabling and enrolling — is for `admin` only.
+enabling, disabling, enrolling and deleting — is for `admin` only.
+
+A deleted device ([DELETE /devices/:id](#delete-devicesid)) does not exist for these
+routes: `GET /devices` does not list it and its id answers `404 DEVICE_NOT_FOUND`.
 
 The tablet never calls these routes.
 
@@ -1055,8 +1272,8 @@ Authentication:
 User JWT — roles: `admin`, `tecnico`.
 
 Description:
-All devices, newest first (`createdAt DESC`). Each row carries its current
-`isOnline`.
+All devices that are not deleted, newest first (`createdAt DESC`). Each row carries
+its current `isOnline`.
 
 Request:
 No body, no query parameters.
@@ -1337,7 +1554,7 @@ Errors:
 400 — id is not a valid UUID.
 401 — Not authenticated.
 403 — Authenticated without role admin/tecnico.
-404 — Device not found.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted.
 ```
 
 ## PATCH /devices/:id
@@ -1391,7 +1608,8 @@ Errors:
 400 — Validation failed, id is not a valid UUID, or a unique constraint was violated.
 401 — Not authenticated.
 403 — Authenticated without the admin role.
-404 — Device not found.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted (a deleted device is never
+      enabled again).
 500 — The database failed. Nothing was applied: the device keeps its previous
       state, no session was closed, no activation code was invalidated and no
       connection was cut. Retrying is safe.
@@ -1472,7 +1690,8 @@ Errors:
       (also if it is deactivated while this request is being processed).
 401 — Not authenticated.
 403 — Authenticated without the admin role.
-404 — Device not found.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted (also if it is deleted
+      while this request is being processed: no code is stored).
 ```
 
 Notes:
@@ -1488,6 +1707,171 @@ Generating, activating and deactivating the same device never overlap: each one 
 for the other and then sees its result. A code issued just before a deactivation is
 invalidated by it, and a tablet that activates just before is left enrolled and
 deactivated.
+
+## DELETE /devices/:id
+
+```text
+CLIENT: remote_control_web, admin only
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deletes a device that must not exist any more, for example one registered twice by
+mistake instead of re-enrolling the tablet that already had a device. No other device is
+affected. To stop a device for a while, disable it instead
+([PATCH /devices/:id](#patch-devicesid) with `isActive: false`): **a deleted device
+cannot be restored, enabled or enrolled again through the API.**
+
+It is also a **revocation**: when the request answers `204`, nothing the tablet held
+(credential, Device JWT, activation codes, sockets) authenticates any more.
+
+It is a **logical deletion**: the row stays in PostgreSQL, marked as deleted, so the
+history keeps pointing to it with its `publicId` and name. See
+[What is deleted and what is kept](#what-is-deleted-and-what-is-kept-devices).
+
+A device with a remote assistance in progress is **not** deleted: `409`.
+
+Path params:
+
+```text
+id — device UUID
+```
+
+Request:
+No body.
+
+Response 204:
+No body.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated. A Device JWT is never accepted here.
+403 — Authenticated without the admin role.
+400 — id is not a valid UUID.
+404 — code DEVICE_NOT_FOUND: no device has that id, or it is already deleted.
+409 — code DEVICE_ACTIVE_ASSISTANCE: the device has a remote session CONNECTING or
+      ACTIVE, or one of its support requests was being changed at that very moment.
+      Nothing was applied.
+500 — The database failed: nothing was applied (the device stays enabled, with its
+      credential, its codes, its support requests and its connections). Retrying is
+      safe.
+500 — code DEVICE_REVOCATION_INCOMPLETE: the device WAS deleted, but disconnecting it
+      in realtime did not finish. Repeat the request (see Notes).
+```
+
+Exact bodies of the errors with a code. Clients branch on `code`; `message` is not part
+of the contract.
+
+```json
+{ "statusCode": 404, "code": "DEVICE_NOT_FOUND", "message": "Device not found", "error": "Not Found" }
+```
+
+```json
+{ "statusCode": 409, "code": "DEVICE_ACTIVE_ASSISTANCE", "message": "The device has a remote assistance in progress; end it before deleting the device", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 500, "code": "DEVICE_REVOCATION_INCOMPLETE", "message": "The device was deleted, but realtime revocation could not be fully applied. Repeat the request.", "error": "Internal Server Error" }
+```
+
+`409 DEVICE_ACTIVE_ASSISTANCE`: end the assistance first (the technician finishes it,
+the tablet closes it, or the backend closes it with `SYSTEM`) and repeat. The same code
+answers, rarely, when one of the device's support requests is being changed by another
+request at that very moment (a session being created, the tablet cancelling): repeating
+after a moment gives the real answer. Support requests that are only open (`WAITING`,
+`ASSIGNED`, `ACCEPTED` without a session) do **not** block the deletion: they are
+cancelled by it.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction:
+   - the device row is locked (the lock of the deactivation, the enrollment, the
+     activation, the diagnostics and the support requests the tablet opens, so none of
+     them overlaps with the deletion);
+   - a remote session `CONNECTING` or `ACTIVE` of the device: `409`, nothing applied;
+   - its open support requests (`WAITING`, `ASSIGNED`, `ACCEPTED`) become `CANCELLED`,
+     with `closedAt` set. `technicianId`, `assignedAt` and `respondedAt` are kept;
+   - every pending activation code is invalidated for good, and the credential is
+     revoked;
+   - the device is marked deleted and `isActive` becomes `false`.
+
+   Either all of that commits or nothing does.
+2. After the commit: `support-request:queue-updated` for a cancelled `WAITING` request,
+   `support-request:updated` to the technician of a cancelled `ASSIGNED`/`ACCEPTED` one,
+   and then every open Socket.IO connection of the device is **force-closed**.
+   Handshakes and messages already in flight are refused. If the device was online, the
+   technicians receive one `device:presence-updated`. See "Device deletion" in
+   [REALTIME.md](REALTIME.md#device-deletion).
+
+After the `204`:
+
+* the tablet is disconnected (`io server disconnect`); a new handshake answers
+  `connect_error` with `DEVICE_AUTH_UNAUTHORIZED`, and every REST call with its Device
+  JWT answers `401`;
+* `POST /device-auth/login` with its `deviceSecret` answers
+  `401 DEVICE_CREDENTIAL_REJECTED`, for good: the tablet treats it as a lost enrollment,
+  as it already does, and can be enrolled into another device;
+* `POST /device-enrollment/activate` with any code issued for it answers `401`;
+* `GET /devices` does not list it, and its id answers `404 DEVICE_NOT_FOUND` on
+  `GET /devices/:id`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` and `DELETE`;
+* its `publicId` is never given to another device;
+* a `POST /support-requests` the tablet sent while the deletion was running waits for it
+  and answers `401`; no open request of the deleted device is left behind.
+
+### What is deleted and what is kept (devices)
+
+| | |
+|---|---|
+| The device row | Kept, marked deleted and inactive: `id`, `publicId`, name, technical data and timestamps stay. No administrative endpoint returns it any more |
+| Credential and activation codes | Kept as rows, revoked: none authenticates again |
+| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `device: { id, publicId, name }`, and the `deviceId` filter still works |
+| Support requests | Open ones: `CANCELLED`. Terminal ones are not touched and keep appearing in `GET /support-requests`, with their `device` block |
+
+Nothing is removed from PostgreSQL and no other device is affected.
+
+Duplicated device, the case this endpoint exists for:
+
+1. On the device that has to stay, generate a code
+   ([POST /devices/:id/enrollment](#post-devicesidenrollment)) and activate the tablet
+   with it.
+2. Delete the duplicate. If the tablet was still enrolled in the duplicate, it gets
+   `DEVICE_CREDENTIAL_REJECTED` and goes back to its enrollment screen, where step 1 can
+   be done afterwards.
+
+Concurrency:
+
+* A session being created and the deletion of its device: whichever reaches the device
+  first decides. The session is created and the `DELETE` answers
+  `409 DEVICE_ACTIVE_ASSISTANCE`; or the deletion wins, its support request is
+  `CANCELLED` and `POST /remote-sessions` answers `409`. A live session never remains on
+  a deleted device.
+* Two admins deleting the same device at the same time: one `204`, the other
+  `404 DEVICE_NOT_FOUND`.
+* A deletion and a deactivation, an enrollment code or an activation of the same device
+  wait for each other on its row.
+
+After `500 DEVICE_REVOCATION_INCOMPLETE`:
+the device is already deleted. Repeating the `DELETE` deletes nothing again: it closes the
+connections again and answers `404 DEVICE_NOT_FOUND` once that is complete (or `500` with
+the same code again if it fails again).
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                             remove the device from the list (or read GET /devices again).
+404 DEVICE_NOT_FOUND            it does not exist any more: reload the list.
+409 DEVICE_ACTIVE_ASSISTANCE    an assistance is in progress: say so; offer to repeat once it ends.
+400, 401, 403                   as on any administrative endpoint.
+500 DEVICE_REVOCATION_INCOMPLETE the device is deleted; offer to repeat.
+500 without a code              nothing changed; retrying is safe.
+```
+
+Every deletion is logged on the server with the time, the id of the device, the id of the
+admin and those of the cancelled requests. Never the secret, a code, a hash or a token.
 
 ---
 
@@ -1656,7 +2040,7 @@ and the backend checked the credential against it:
 
 ```text
 unknown deviceId
-device exists but isActive = false
+device exists but isActive = false (a deleted device is always inactive)
 device has no unrevoked credential
 deviceSecret does not match the active credential, including a secret from a
 credential that a re-enrollment has since replaced
@@ -1694,7 +2078,8 @@ does.
 A confirmed rejection is not necessarily permanent. Because the reasons are not
 disclosed, the tablet cannot tell a replaced credential (re-enrollment needed)
 from a deactivated device: if an admin reactivates the device, the **same**
-credential is accepted again.
+credential is accepted again. A deleted device (`DELETE /devices/:id`) never comes
+back: its credential is revoked and the device cannot be enabled again.
 
 The code is an application signal, not a proof of origin — see
 [Application error codes](#application-error-codes).
@@ -2015,9 +2400,12 @@ Response 201:
 Errors:
 
 ```text
-401 — Not authenticated as a device.
-403 — The device is inactive. (Defensive check: `@DeviceAuth()` already rejects
-      an inactive device with 401, so this is not reachable in practice.)
+401 — Not authenticated as a device. Also when the device is deleted while this
+      request is being processed: the request waits for the deletion and stores
+      nothing.
+403 — The device is inactive. `@DeviceAuth()` already rejects an inactive device
+      with 401; this one answers when it is deactivated while this request is
+      being processed (the request waits for the deactivation and stores nothing).
 409 — The device already has an active support request.
 ```
 
@@ -2294,6 +2682,11 @@ The `device` block is present only in the technician-facing responses; the
 device-facing ones omit it, since the tablet already knows which device it is.
 
 `technician` never exposes the account email or the roles — only `id` and `name`.
+
+Requests of a deleted device, and requests a deleted technician handled, keep
+appearing here with their `device` and `technician` blocks as they were: they are
+history. Deleting a device or a technician never leaves one of its requests open:
+the open ones become `CANCELLED`.
 
 ## GET /support-requests/:id
 
@@ -2958,6 +3351,11 @@ Sensitive data: the response contains no tokens, credentials, password hashes,
 emails, roles or `tokenVersion`; the query only reads the technician's `id` and
 `fullName` and the device's `id`, `publicId` and `name`.
 
+Deleted devices and accounts (`DELETE /devices/:id`, `DELETE /auth/users/:id`) keep
+their sessions here, with `device` and `technician` exactly as they were, and the
+`deviceId` and `technicianId` filters keep working with their ids. The history never
+loses a session because of a deletion.
+
 The literal path segment `history` is routed before `:id`, so it is never parsed
 as a session UUID.
 
@@ -3324,7 +3722,8 @@ WAITING     The tablet asked for assistance; no technician has taken it.
 ASSIGNED    A technician took it; the user has not answered yet.
 ACCEPTED    The user authorized that technician. Does NOT imply a session exists.
 REJECTED    The user refused the technician. Terminal.
-CANCELLED   The user withdrew the request. Terminal.
+CANCELLED   The user withdrew the request, or an admin deleted the device or the
+            assigned technician while it was open. Terminal.
 COMPLETED   A remote session existed and was closed. Terminal. Written only by
             the remote-session close path; no client can request it.
 ```

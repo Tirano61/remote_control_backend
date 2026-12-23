@@ -1,5 +1,5 @@
-import { RequestMethod } from '@nestjs/common';
-import { METHOD_METADATA } from '@nestjs/common/constants';
+import { HttpStatus, RequestMethod } from '@nestjs/common';
+import { HTTP_CODE_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
 import { META_ROLES } from '../auth/decorators/role-protected.decorator';
 import { ValidRoles } from '../auth/interfaces/valid-roles';
@@ -37,8 +37,19 @@ describe('DevicesController (roles)', () => {
       'createEnrollment',
       'findAll',
       'findOne',
+      'remove',
       'update',
     ]);
+  });
+
+  it('DELETE /devices/:id responde 204 y es solo de admin', () => {
+    const remove = handlers.find(({ name }) => name === 'remove');
+
+    expect(remove?.method).toBe(RequestMethod.DELETE);
+    expect(remove?.roles).toEqual([ValidRoles.admin]);
+    expect(
+      Reflect.getMetadata(HTTP_CODE_METADATA, prototype.remove) as number,
+    ).toBe(HttpStatus.NO_CONTENT);
   });
 
   it('leer es de admin y tecnico; todo lo demas, solo de admin', () => {

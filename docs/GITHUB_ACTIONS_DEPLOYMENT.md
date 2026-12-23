@@ -458,6 +458,11 @@ Now a person applies the change, before the release that needs it:
 That last barrier only looks at missing tables and columns, not at types, indexes or
 constraints.
 
+The reviewed SQL of each migration is kept in [migrations/](../migrations/README.md), with
+its way back when there is one. Pending for the production database created on
+2026-12-17: `20261222_admin_deletion.up.sql` (deleting users and devices), before the
+release that brings `DELETE /auth/users/:id` and `DELETE /devices/:id`.
+
 A further step, when wanted: the role in `DATABASE_URL` without permission to change
 tables.
 

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "846f6c90-5271-4858-83c8-d616d8da10ab",
     "name": "remote_control_backend",
-    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.\n\n{{userToken}} has to be an administrator's to manage users and devices (Register\nuser, List users, Deactivate/Reactivate user, Change user password, Create device, Update device,\nGenerate enrollment). A technician's is enough for everything else.",
+    "description": "Manual end-to-end testing of remote_control_backend.\n\nThe contract this collection follows is docs/ENDPOINTS.md. If a request here\never disagrees with that file, the file wins and the collection is the one to\nfix.\n\n## Before starting\n\n1. Run the backend (`npm run start:dev`).\n2. Create the first administrator with `npm run bootstrap:admin`.\n3. Import the environment `remote_control_backend.postman_environment.json`\n   and select it.\n4. Set `baseUrl`, `userEmail` and `userPassword` there. No password is stored\n   in this collection.\n\n## End-to-end flow\n\n```text\n01  Login user                              (01 - Authentication)\n02  Create device                           (02 - Devices)\n03  Generate enrollment                     (02 - Devices)\n04  Activate device                         (03 - Device enrollment ...)\n05  Device login                            (03 - Device enrollment ...)\n06  Device check-status                     (03 - Device enrollment ...)\n07  Create support request                  (04 - Support requests - Device)\n08  List support requests (status=WAITING)  (05 - Support requests - Technician)\n09  Assign support request                  (05 - Support requests - Technician)\n10  Accept support request                  (04 - Support requests - Device)\n11  Create remote session                   (06 - Remote sessions)\n12  Get current remote session - Device     (06 - Remote sessions)\n13  Close remote session                    (06 - Remote sessions)\n```\n\nStep 09 requires the device to be ONLINE, and step 11 depends on step 09. A\ndevice is ONLINE only while it holds an open Socket.IO connection to the\n/devices namespace, which no HTTP request can create: without the Flutter app\n(or another Socket.IO client) connected with the Device JWT, \"Assign support\nrequest\" answers 409 and the flow stops there.\n\nOptional, any time after step 05: \"Publish diagnostics\" (07 - Device\ndiagnostics). \"Get device\" then shows it in diagnostics.\n\nOptional, between creating and closing the session: \"Get ICE configuration\"\n(06 - Remote sessions), one request per end. The flow works without it.\n\nOptional, any time: \"Delete user\" (01, on the user Register user created) and\n\"Create device to delete\" + \"Delete device\" (02, on a device of their own). Neither\ntouches what the flow uses.\n\n## Realtime\n\nThe two Socket.IO namespaces\n\n```text\n/devices\n/technicians\n```\n\nare documented in docs/REALTIME.md. They are not representable as HTTP requests\nand are deliberately absent from this collection — there are no fake REST calls\nfor presence, signaling or WebRTC here.\n\n## Authentication\n\nNothing is inherited: every request carries its own Authorization header, either\n`Bearer {{userToken}}` (technician/admin) or `Bearer {{deviceToken}}` (tablet).\nThe two token types are signed with different secrets and are never\ninterchangeable.\n\n{{userToken}} has to be an administrator's to manage users and devices (Register\nuser, List users, Deactivate/Reactivate user, Change user password, Delete user, Create device,\nUpdate device, Generate enrollment, Create device to delete, Delete device). A technician's is\nenough for everything else.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -495,6 +495,51 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Delete user",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 204', function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 204) {",
+                  "  pm.test('No body: nothing of the deleted account is returned', function () {",
+                  "    pm.expect(pm.response.text()).to.eql('');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/users/{{managedUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "users",
+                "{{managedUserId}}"
+              ]
+            },
+            "description": "Administrative deletion. Requires an admin token: tecnico, sales and user get 403.\nActs on {{managedUserId}} (the user created by Register user), never on the logged-in\nadmin: deleting your own account answers 409 USER_SELF_DELETION. No body.\n\nIt is a revocation and it is final. When it answers 204 (no body): every token of the\naccount is invalid, its login answers 401, its /technicians sockets were force-closed,\nits live remote session (if any) is CLOSED with endedBy SYSTEM, and its ASSIGNED or\nACCEPTED support requests without a session are CANCELLED. The account disappears from\nList users and cannot be reactivated (PATCH answers 404 USER_NOT_FOUND), but its past\nsessions stay in the history with its name. Its email is free again: Register user can\nbe run again with the same body.\n\n404 USER_NOT_FOUND: no account with that id, or already deleted.\n409 LAST_ACTIVE_ADMIN / LAST_USER: would leave no active admin / no account.\n500 USER_REVOCATION_INCOMPLETE: the account was deleted but part of the realtime\nrevocation failed; send the same request again (it then answers 404).\n\nRun it last in this folder: Deactivate, Reactivate and Change user password need the\naccount to exist."
+          },
+          "response": []
         }
       ]
     },
@@ -824,6 +869,113 @@
               ]
             },
             "description": "Step 03 of the end-to-end flow. Requires an admin token: a `tecnico` gets 403.\n\nGenerates the 6-digit activation code to type in the tablet. Issuing a new code revokes every previous pending code of that\ndevice. The code travels in clear text once, in this response only; it expires\nin 30 minutes and is single-use. Disabling the device invalidates it, and enabling\nit again does not bring it back: generate another.\n\nStores: enrollmentCode, deviceId, publicId."
+          },
+          "response": []
+        },
+        {
+          "name": "Create device to delete",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201', function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 201) {",
+                  "  const body = pm.response.json();",
+                  "",
+                  "  pm.test('Response carries the device id', function () {",
+                  "    pm.expect(body.id).to.be.a('string').and.to.not.be.empty;",
+                  "  });",
+                  "",
+                  "  if (typeof body.id === 'string' && body.id.length > 0) {",
+                  "    pm.environment.set('disposableDeviceId', body.id);",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/devices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "devices"
+              ]
+            },
+            "description": "A second device, only to try Delete device without touching {{deviceId}}, which the\nrest of the flow uses. Same endpoint as Create device (admin only).\n\nStores: disposableDeviceId.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Tablet duplicada\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete device",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 204', function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 204) {",
+                  "  pm.test('No body: nothing of the deleted device is returned', function () {",
+                  "    pm.expect(pm.response.text()).to.eql('');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userToken}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/devices/{{disposableDeviceId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "devices",
+                "{{disposableDeviceId}}"
+              ]
+            },
+            "description": "Administrative deletion of a device, for example one created twice by mistake. Requires\nan admin token: a tecnico gets 403. Acts on {{disposableDeviceId}} (Create device to\ndelete), never on {{deviceId}}. No body.\n\nWhen it answers 204 (no body): its credential and pending activation codes are revoked\nfor good, its Socket.IO connections were force-closed, its open support requests are\nCANCELLED, and it disappears from List devices (Get, Update, Generate enrollment and a\nsecond Delete answer 404 DEVICE_NOT_FOUND). Its past sessions stay in the history with\nits publicId and name. Other devices are not touched.\n\n409 DEVICE_ACTIVE_ASSISTANCE: it has a remote session CONNECTING or ACTIVE; end it and\nrepeat.\n500 DEVICE_REVOCATION_INCOMPLETE: the device was deleted but disconnecting it did not\nfinish; send the same request again (it then answers 404)."
           },
           "response": []
         }

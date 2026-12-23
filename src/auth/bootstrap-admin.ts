@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { ArrayContains, Repository } from 'typeorm';
+import { ArrayContains, IsNull, Repository } from 'typeorm';
 import { CreateUserDto } from './dto/create_user.dto';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
@@ -134,15 +134,19 @@ export const bootstrapAdmin = async (
 ): Promise<BootstrapAdminResult> => {
   const email = normalizeEmail(credentials.email);
 
+  // Una cuenta eliminada (`DELETE /auth/users/:id`) ya no es nadie: ni cuenta
+  // como administrador ni ocupa su email.
   const admins = await userRepository.count({
-    where: { roles: ArrayContains([ValidRoles.admin]) },
+    where: { roles: ArrayContains([ValidRoles.admin]), deletedAt: IsNull() },
   });
 
   if (admins > 0) return { status: 'admin-already-exists' };
 
   // Si ya hay una cuenta con ese email no puede ser administrador: acabamos de
   // comprobar que no existe ninguno.
-  const existingUser = await userRepository.findOne({ where: { email } });
+  const existingUser = await userRepository.findOne({
+    where: { email, deletedAt: IsNull() },
+  });
 
   if (existingUser) return { status: 'email-belongs-to-non-admin', email };
 

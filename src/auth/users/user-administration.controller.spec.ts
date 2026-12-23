@@ -17,11 +17,16 @@ import {
   USER_PASSWORD_CHANGE_RATE_LIMIT,
   UserAdministrationController,
 } from './user-administration.controller';
+import {
+  USER_NOT_FOUND,
+  UserNotFoundException,
+} from './user-administration.errors';
 import { UserAdministrationService } from './user-administration.service';
 import { UserListService } from './user-list.service';
 
 /**
- * Contrato HTTP de `PATCH /auth/users/:id` y `PATCH /auth/users/:id/password`:
+ * Contrato HTTP de `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password` y
+ * `DELETE /auth/users/:id`:
  * quien puede llamarlos y que body aceptan. Mismo enfoque que
  * `auth.controller.spec.ts`: el JWT se sustituye por un guard que traduce un
  * bearer conocido a un usuario, y el guard de roles y el limite de intentos son
@@ -73,6 +78,7 @@ describe('UserAdministrationController (HTTP)', () => {
   const update = jest.fn();
   const findUsers = jest.fn();
   const changePassword = jest.fn();
+  const remove = jest.fn();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -80,7 +86,7 @@ describe('UserAdministrationController (HTTP)', () => {
       providers: [
         {
           provide: UserAdministrationService,
-          useValue: { update, changePassword },
+          useValue: { update, changePassword, remove },
         },
         { provide: UserListService, useValue: { findUsers } },
       ],
@@ -110,6 +116,8 @@ describe('UserAdministrationController (HTTP)', () => {
     );
     changePassword.mockReset();
     changePassword.mockResolvedValue(undefined);
+    remove.mockReset();
+    remove.mockResolvedValue(undefined);
   });
 
   afterAll(async () => {
@@ -493,6 +501,60 @@ describe('UserAdministrationController (HTTP)', () => {
           429,
         );
         expect(changePassword).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('DELETE /auth/users/:id', () => {
+    const del = (id: string, token: string | null, body?: object) => {
+      const call = request(server).delete(`/auth/users/${id}`);
+
+      if (token) call.set('Authorization', `Bearer ${token}`);
+
+      return body ? call.send(body) : call;
+    };
+
+    it('sin token: 401; tecnico, user o sales: 403. El servicio ni se entera', async () => {
+      await del(technician.id, null).expect(401);
+      for (const token of ['tecnico-token', 'user-token', 'sales-token'])
+        await del(admin.id, token).expect(403);
+
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('un id que no es UUID responde 400', async () => {
+      for (const id of ['abc', '123', 'not-a-uuid'])
+        await del(id, 'admin-token').expect(400);
+
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('el admin elimina: 204 sin cuerpo y el servicio recibe al admin del TOKEN', async () => {
+      const response = await del(technician.id, 'admin-token').expect(204);
+
+      expect(response.text).toBe('');
+      expect(remove).toHaveBeenCalledWith(technician.id, admin);
+    });
+
+    it('un actor enviado en el body no cuenta: el que elimina es el del token', async () => {
+      await del(technician.id, 'admin-token', {
+        actorId: sales.id,
+        adminId: sales.id,
+      }).expect(204);
+
+      expect(remove).toHaveBeenCalledWith(technician.id, admin);
+    });
+
+    it('los errores del servicio salen tal cual (codigo y cuerpo)', async () => {
+      remove.mockRejectedValue(new UserNotFoundException());
+
+      const response = await del(technician.id, 'admin-token').expect(404);
+
+      expect(response.body).toEqual({
+        statusCode: 404,
+        code: USER_NOT_FOUND,
+        message: 'User not found',
+        error: 'Not Found',
       });
     });
   });

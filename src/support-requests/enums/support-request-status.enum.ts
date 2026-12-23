@@ -20,7 +20,11 @@ export enum SupportRequestStatus {
   /** El usuario rechazo al tecnico. Terminal. */
   REJECTED = 'REJECTED',
 
-  /** El usuario cancelo la solicitud. Terminal. */
+  /**
+   * El usuario cancelo la solicitud, o un `admin` elimino el dispositivo o el
+   * tecnico asignado mientras estaba abierta (`DELETE /devices/:id`,
+   * `DELETE /auth/users/:id`). Terminal.
+   */
   CANCELLED = 'CANCELLED',
 
   /**
