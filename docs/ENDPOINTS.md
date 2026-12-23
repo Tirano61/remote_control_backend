@@ -2549,7 +2549,8 @@ What to send, every time:
 * **One entry per package that this version of Asistencia remota declares** in its
   manifest (`<queries><package android:name="…"/></queries>`), and only those.
 * For each: `PackageManager.getPackageInfo(packageId, 0)`. If it answers, `installed:
-  true` with `versionName` (it may be `null` on Android: send `null`) and `versionCode`
+  true` with `versionName` (it may be `null` or empty on Android: send `null`, an empty
+  string is rejected) and `versionCode`
   (`longVersionCode`, or `versionCode` before API 28, as a decimal string). If it throws
   `NameNotFoundException`, `installed: false` with no version.
 * Never a package the version does not declare, a commercial name, a device id or a time.
