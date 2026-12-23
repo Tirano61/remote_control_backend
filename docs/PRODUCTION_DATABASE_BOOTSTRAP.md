@@ -259,10 +259,15 @@ database created on 2026-12-17 does not get it from this command: it needs
 |---|---|---|
 | When | Once, on an empty database | Every later change of the schema |
 | What | The whole schema of the entities | The difference, reviewed |
-| How | This command | [GITHUB_ACTIONS_DEPLOYMENT.md](GITHUB_ACTIONS_DEPLOYMENT.md#migrations): `schema:diff`, review, rehearse on a Neon branch, back up, apply in a transaction |
+| How | This command | [GITHUB_ACTIONS_DEPLOYMENT.md](GITHUB_ACTIONS_DEPLOYMENT.md#migrations): `schema:diff`, review, rehearse on a Neon branch, back up, then `npm run db:migrate:production` ([migrations/README.md](../migrations/README.md#applying-them-to-production)) |
 
 Once the schema exists, `--check` and `--execute` end with exit 3. The bootstrap does not
 replace migrations.
+
+A database created by this command already has every migration of its code:
+`npm run db:migrate:production -- --check` reports them `applied`. `--verify` here counts
+the rows as a problem (a new schema starts empty); once the database is in use,
+`npm run db:migrate:production -- --verify` is the one that compares it with the entities.
 
 ---
 

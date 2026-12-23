@@ -446,22 +446,30 @@ Now a person applies the change, before the release that needs it:
    | Safe | a table, an index (`CONCURRENTLY`), a column that is nullable or has a default |
    | In two releases | deleting or renaming. First a release that no longer uses it; the SQL, when there is no longer any intention of going back |
 
-3. **Rehearse it** on the Neon branch: apply it, run `schema:diff` again (0 statements)
-   and start both versions.
-4. **Back up.** Create a Neon branch of production, or `pg_dump`, and write down the
+3. **Write it** in [migrations/](../migrations/README.md#writing-a-migration), with its
+   entry in the registry of `npm run db:migrate:production`.
+4. **Rehearse it** on a Neon branch of production: `npm run db:migrate:production` with
+   `--env-file` pointing to the branch (`--check`, `--execute`, `--verify`), and start both
+   versions against it.
+5. **Back up.** Create a Neon branch of production, or `pg_dump`, and write down the
    time.
-5. **Apply it** to production in a transaction, with the role that owns the tables.
-   `CREATE INDEX CONCURRENTLY` goes on its own, outside of it.
-6. **Merge.** If somebody forgets steps 1 to 5, the new release finds columns missing, is
-   not considered ready and the previous one comes back.
+6. **Apply it** to production: `npm run db:migrate:production -- --check`, review, then
+   `--execute --confirm <token>`. Each migration in its own transaction, with the role that
+   owns the tables. `CREATE INDEX CONCURRENTLY` goes by hand, on its own.
+   [How](../migrations/README.md#applying-them-to-production).
+7. **Merge.** Only now: with `BACKEND_AUTO_DEPLOY`, the merge deploys.
 
-That last barrier only looks at missing tables and columns, not at types, indexes or
-constraints.
+If somebody forgets steps 1 to 6, the new release finds columns missing, is not considered
+ready and the previous one comes back. That barrier is not free: until the rollback (up to
+90 s) the new release answers `500` to everything that reads the tables it expects, and its
+startup recovery may close the live assistances as `SYSTEM`. It only looks at missing
+tables and columns, not at types, indexes or constraints.
 
 The reviewed SQL of each migration is kept in [migrations/](../migrations/README.md), with
 its way back when there is one. Pending for the production database created on
 2026-12-17: `20261222_admin_deletion.up.sql` (deleting users and devices), before the
-release that brings `DELETE /auth/users/:id` and `DELETE /devices/:id`.
+release that brings `DELETE /auth/users/:id` and `DELETE /devices/:id`. Its deployment on
+2026-12-23 failed for that reason and went back to `f9e9e80`.
 
 A further step, when wanted: the role in `DATABASE_URL` without permission to change
 tables.
