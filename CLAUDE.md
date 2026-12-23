@@ -888,6 +888,20 @@ They can be handled by dedicated prompts.
 
 ---
 
+# Git workflow
+
+Work directly in this repository's main checkout.
+
+Do not create git worktrees or permanent clones of the repository for a task.
+
+Create a normal branch in this checkout for each task.
+
+The existing labs may use temporary copies to run isolated tests. Delete them when the lab finishes, so that no working folders accumulate.
+
+If local changes prevent switching branches, keep them and explain the situation before modifying, stashing or discarding them.
+
+---
+
 # Development prompt convention
 
 This project uses numbered prompts so development progress can be followed reliably.
