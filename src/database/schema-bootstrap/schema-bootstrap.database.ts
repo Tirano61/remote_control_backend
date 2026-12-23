@@ -845,6 +845,14 @@ const ON_DELETE_CODES: Record<string, string> = {
 };
 
 /**
+ * El unico problema que no es del esquema: una tabla con filas. Para una base
+ * recien creada es un fallo; para una base en uso (`npm run
+ * db:migrate:production -- --verify`), lo normal.
+ */
+export const rowsProblem = (table: string, rows: number): string =>
+  `Table ${table} has ${rows} row(s): a new schema starts empty.`;
+
+/**
  * El catalogo contra las entidades: tablas, columnas (nulabilidad y default de
  * los uuid), clave primaria, indices (unicidad y condicion), restricciones
  * unicas y CHECK, claves foraneas (tabla y ON DELETE), enums, la extension y
@@ -872,10 +880,7 @@ export const compareCatalog = (
 
     const rows = catalog.rows[table] ?? 0;
 
-    if (rows > 0)
-      problems.push(
-        `Table ${table} has ${rows} row(s): a new schema starts empty.`,
-      );
+    if (rows > 0) problems.push(rowsProblem(table, rows));
 
     const actualColumns = catalog.columns.filter(
       (column) => column.table === table,
