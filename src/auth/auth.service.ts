@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { CreateUserDto } from './dto/create_user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 import { hashPassword, verifyPassword } from './password';
 import { LoginUserDto } from './dto/login_user.dto';
@@ -58,8 +58,10 @@ export class AuthService {
   async loginUser(loginUserDto: LoginUserDto) {
     const { email, password } = loginUserDto;
 
+    // Solo cuentas no eliminadas: una eliminada puede compartir el email con
+    // una nueva (el indice unico solo cubre las no eliminadas).
     const user = await this.userRepository.findOne({
-      where: { email },
+      where: { email, deletedAt: IsNull() },
       select: {
         id: true,
         email: true,
@@ -151,12 +153,13 @@ export class AuthService {
 
   /**
    * Representación del propio usuario en `POST /auth/login` y
-   * `GET /auth/check-status`: sin el hash de la contraseña ni la generación de
-   * sus tokens.
+   * `GET /auth/check-status`: sin el hash de la contraseña, la generación de
+   * sus tokens ni `deletedAt` (quien llega aquí nunca está eliminado, y la
+   * columna no es parte de este contrato).
    */
   private toPublicUser(user: User) {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { password, tokenVersion, ...publicUser } = user;
+    const { password, tokenVersion, deletedAt, ...publicUser } = user;
 
     return publicUser;
   }

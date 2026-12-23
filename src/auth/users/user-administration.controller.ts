@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -108,5 +109,21 @@ export class UserAdministrationController {
       changeUserPasswordDto,
       admin,
     );
+  }
+
+  /**
+   * Elimina una cuenta: borrado logico que conserva su historial y revoca todo
+   * lo que la cuenta tenia. Ver `UserAdministrationService.remove`.
+   *
+   * `204` sin cuerpo. El administrador sale del token, nunca de la peticion.
+   */
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Auth(ValidRoles.admin)
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @GetUser() admin: User,
+  ): Promise<void> {
+    return this.userAdministrationService.remove(id, admin);
   }
 }

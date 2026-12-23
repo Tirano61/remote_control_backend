@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { LoginUserDto } from './dto/login_user.dto';
 import { User } from './entities/user.entity';
 import { ValidRoles } from './interfaces/valid-roles';
@@ -146,8 +146,10 @@ export const resetAdminPassword = async (
   // El hash actual no se pide: no hace falta para nada y asi no llega siquiera
   // a memoria. `password` esta marcada `select: false`, pero al enumerar las
   // columnas queda explicito.
+  // Nunca una cuenta eliminada: puede compartir el email con una nueva, y
+  // ponerle contrasena no la devolveria a la vida.
   const user = await userRepository.findOne({
-    where: { email },
+    where: { email, deletedAt: IsNull() },
     select: { id: true, email: true, roles: true, isActive: true },
   });
 

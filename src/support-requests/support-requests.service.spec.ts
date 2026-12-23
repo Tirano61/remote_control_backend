@@ -1,9 +1,15 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import {
   DataSource,
+  EntityManager,
   FindOperator,
   QueryFailedError,
   Repository,
@@ -72,6 +78,7 @@ const buildDevice = (id: string, publicId: string): Device => ({
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
@@ -328,10 +335,20 @@ describe('SupportRequestsService', () => {
     // `lock`: sin conexiones reales no hay nada que bloquear.
     const manager = {
       createQueryBuilder: () => repository.createQueryBuilder(),
-      findOne: (entity: unknown, options: { where: Record<string, string> }) =>
-        entity === SupportRequest
-          ? repository.findOne(options)
-          : Promise.resolve(null),
+      findOne: (
+        entity: unknown,
+        options: { where: Record<string, string> },
+      ) => {
+        if (entity === SupportRequest) return repository.findOne(options);
+
+        // El alta bloquea el dispositivo (FOR SHARE) y vuelve a leerlo.
+        if (entity === Device)
+          return Promise.resolve(devices[options.where.id] ?? null);
+
+        return Promise.resolve(null);
+      },
+      // El repositorio ligado a la transaccion es el mismo doble.
+      withRepository: <T>(target: T) => target,
       exists: (
         _entity: unknown,
         options: {
@@ -1136,6 +1153,178 @@ describe('SupportRequestsService', () => {
       await expect(service.findOne(randomUUID())).rejects.toBeInstanceOf(
         NotFoundException,
       );
+    });
+  });
+
+  describe('alta serializada con la eliminacion y la desactivacion', () => {
+    it('el dispositivo se elimino entre @DeviceAuth() y el INSERT: 401 y no se crea nada', async () => {
+      devices[deviceA.id] = {
+        ...deviceA,
+        isActive: false,
+        deletedAt: new Date(),
+      };
+
+      await expect(service.createForDevice(deviceA)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      expect(repository.rows).toHaveLength(0);
+      expect(emitToAllTechnicians).not.toHaveBeenCalled();
+    });
+
+    it('se desactivo entre medias: 403, como si hubiera llegado antes', async () => {
+      devices[deviceA.id] = { ...deviceA, isActive: false };
+
+      await expect(service.createForDevice(deviceA)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+
+      expect(repository.rows).toHaveLength(0);
+    });
+  });
+
+  describe('cancelacion administrativa (eliminacion de dispositivo o tecnico)', () => {
+    /** EntityManager que anota el SELECT bloqueante y el UPDATE. */
+    const recordingManager = (open: SupportRequest[]) => {
+      const calls: Array<[string, ...unknown[]]> = [];
+
+      const select = {
+        where: (...args: unknown[]) => (calls.push(['where', ...args]), select),
+        andWhere: (...args: unknown[]) => (
+          calls.push(['andWhere', ...args]), select
+        ),
+        orderBy: (...args: unknown[]) => (
+          calls.push(['orderBy', ...args]), select
+        ),
+        setLock: (...args: unknown[]) => (
+          calls.push(['setLock', ...args]), select
+        ),
+        setOnLocked: (...args: unknown[]) => (
+          calls.push(['setOnLocked', ...args]), select
+        ),
+        getMany: () => Promise.resolve(open),
+      };
+
+      const update = {
+        update: (...args: unknown[]) => (
+          calls.push(['update', ...args]), update
+        ),
+        set: (...args: unknown[]) => (calls.push(['set', ...args]), update),
+        where: (...args: unknown[]) => (
+          calls.push(['updateWhere', ...args]), update
+        ),
+        execute: () => Promise.resolve({ affected: open.length }),
+      };
+
+      return {
+        calls,
+        manager: {
+          createQueryBuilder: (entity?: unknown) => (entity ? select : update),
+        } as unknown as EntityManager,
+      };
+    };
+
+    const openRequest = (
+      status: SupportRequestStatus,
+      technicianId: string | null,
+    ): SupportRequest =>
+      ({
+        id: randomUUID(),
+        deviceId: deviceA.id,
+        technicianId,
+        status,
+      }) as SupportRequest;
+
+    it('las de un dispositivo, sin esperar locks: SELECT ... FOR UPDATE NOWAIT en orden de id y UPDATE a CANCELLED', async () => {
+      const waiting = openRequest(SupportRequestStatus.WAITING, null);
+      const { calls, manager } = recordingManager([waiting]);
+      const now = new Date();
+
+      const cancelled = await service.cancelOpenWithin(
+        manager,
+        { deviceId: deviceA.id },
+        now,
+        { noWait: true },
+      );
+
+      expect(cancelled).toEqual([
+        {
+          id: waiting.id,
+          deviceId: deviceA.id,
+          technicianId: null,
+          previousStatus: SupportRequestStatus.WAITING,
+        },
+      ]);
+      expect(calls).toEqual([
+        [
+          'where',
+          'request.status IN (:...open)',
+          {
+            open: [
+              SupportRequestStatus.WAITING,
+              SupportRequestStatus.ASSIGNED,
+              SupportRequestStatus.ACCEPTED,
+            ],
+          },
+        ],
+        ['orderBy', 'request.id', 'ASC'],
+        ['setLock', 'pessimistic_write'],
+        ['andWhere', 'request.deviceId = :deviceId', { deviceId: deviceA.id }],
+        ['setOnLocked', 'nowait'],
+        ['update', SupportRequest],
+        ['set', { status: SupportRequestStatus.CANCELLED, closedAt: now }],
+        ['updateWhere', 'id IN (:...ids)', { ids: [waiting.id] }],
+      ]);
+    });
+
+    it('las de un tecnico esperan el lock (sin NOWAIT); sin ninguna abierta no escribe nada', async () => {
+      const { calls, manager } = recordingManager([]);
+
+      await expect(
+        service.cancelOpenWithin(
+          manager,
+          { technicianId: technicianA.id },
+          new Date(),
+        ),
+      ).resolves.toEqual([]);
+
+      expect(calls).toContainEqual([
+        'andWhere',
+        'request.technicianId = :technicianId',
+        { technicianId: technicianA.id },
+      ]);
+      expect(calls.map(([name]) => name)).not.toContain('setOnLocked');
+      expect(calls.map(([name]) => name)).not.toContain('update');
+    });
+
+    it('avisos tras el commit: la cola si estaba WAITING, su tecnico si ya tenia uno; a la tablet, nada', () => {
+      service.announceCancellations([
+        {
+          id: 'r-waiting',
+          deviceId: deviceA.id,
+          technicianId: null,
+          previousStatus: SupportRequestStatus.WAITING,
+        },
+        {
+          id: 'r-accepted',
+          deviceId: deviceB.id,
+          technicianId: technicianB.id,
+          previousStatus: SupportRequestStatus.ACCEPTED,
+        },
+      ]);
+
+      expect(emitToAllTechnicians).toHaveBeenCalledTimes(1);
+      expect(emitToAllTechnicians).toHaveBeenCalledWith(
+        SUPPORT_REQUEST_QUEUE_UPDATED_EVENT,
+        { supportRequestId: 'r-waiting' },
+      );
+      expect(emitToTechnician).toHaveBeenCalledTimes(1);
+      expect(emitToTechnician).toHaveBeenCalledWith(
+        technicianB.id,
+        SUPPORT_REQUEST_UPDATED_EVENT,
+        { supportRequestId: 'r-accepted' },
+      );
+      expect(emitToDevice).not.toHaveBeenCalled();
     });
   });
 });

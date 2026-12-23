@@ -3,16 +3,23 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
-  NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
   EntityManager,
+  IsNull,
   QueryFailedError,
   Repository,
 } from 'typeorm';
 import { randomInt } from 'crypto';
+import { User } from '../auth/entities/user.entity';
+import { DeviceCredentialsService } from './auth/device-credentials.service';
+import {
+  DeviceActiveAssistanceException,
+  DeviceNotFoundException,
+  DeviceRevocationIncompleteException,
+} from './device-administration.errors';
 import { CreateDeviceDto } from './dto/create-device.dto';
 import { DeviceResponseDto } from './dto/device-response.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
@@ -25,6 +32,10 @@ import {
   IdentityRevocationService,
   RevocableIdentityKind,
 } from '../revocation/identity-revocation.service';
+import {
+  CancelledSupportRequest,
+  SupportRequestsService,
+} from '../support-requests/support-requests.service';
 
 /** Forma minima del error que devuelve el driver de PostgreSQL. */
 interface PostgresError {
@@ -35,6 +46,14 @@ interface PostgresError {
 
 /** unique_violation */
 const UNIQUE_VIOLATION = '23505';
+
+/** lock_not_available: un `FOR UPDATE NOWAIT` encontro la fila bloqueada. */
+const LOCK_NOT_AVAILABLE = '55P03';
+
+/** Lo que la eliminacion deja decidido para despues del commit. */
+type RemovalOutcome =
+  | { alreadyDeleted: true }
+  | { alreadyDeleted: false; cancelled: CancelledSupportRequest[] };
 
 @Injectable()
 export class DevicesService {
@@ -56,6 +75,10 @@ export class DevicesService {
     private readonly remoteSessionsService: RemoteSessionsService,
 
     private readonly identityRevocationService: IdentityRevocationService,
+
+    private readonly supportRequestsService: SupportRequestsService,
+
+    private readonly deviceCredentialsService: DeviceCredentialsService,
   ) {}
 
   async create(createDeviceDto: CreateDeviceDto): Promise<DeviceResponseDto> {
@@ -86,8 +109,10 @@ export class DevicesService {
     );
   }
 
+  /** Los eliminados no salen: para la API administrativa ya no existen. */
   async findAll(): Promise<DeviceResponseDto[]> {
     const devices = await this.deviceRepository.find({
+      where: { deletedAt: IsNull() },
       order: { createdAt: 'DESC' },
     });
 
@@ -101,11 +126,16 @@ export class DevicesService {
   /**
    * Dispositivo como entidad, para el resto de servicios del modulo.
    * La API administrativa usa `findOne`, que ademas resuelve la presencia.
+   *
+   * Uno eliminado responde igual que uno inexistente.
    */
   async findEntity(id: string): Promise<Device> {
-    const device = await this.deviceRepository.findOneBy({ id });
+    const device = await this.deviceRepository.findOneBy({
+      id,
+      deletedAt: IsNull(),
+    });
 
-    if (!device) throw new NotFoundException(`Device with id ${id} not found`);
+    if (!device) throw new DeviceNotFoundException();
 
     return device;
   }
@@ -150,8 +180,8 @@ export class DevicesService {
           lock: { mode: 'for_no_key_update' },
         });
 
-        if (!device)
-          throw new NotFoundException(`Device with id ${id} not found`);
+        // Eliminado = inexistente: un PATCH nunca lo devuelve a la vida.
+        if (!device || device.deletedAt) throw new DeviceNotFoundException();
 
         const wasActive = device.isActive;
 
@@ -188,6 +218,148 @@ export class DevicesService {
     }
 
     return this.toResponse(updated);
+  }
+
+  /**
+   * Eliminacion administrativa (`DELETE /devices/:id`). Pensada para quitar un
+   * dispositivo que sobra, por ejemplo uno duplicado por error, sin tocar los
+   * demas ni el historial.
+   *
+   * Es un borrado LOGICO (`deletedAt`): sus solicitudes y sesiones remotas
+   * historicas siguen apuntando a la fila, con su `publicId` y su nombre. Nada
+   * se borra de PostgreSQL.
+   *
+   * 1. Transaccion:
+   *    - bloquea la fila del dispositivo con `FOR NO KEY UPDATE`, el lock de la
+   *      desactivacion, el re-enrolamiento, la generacion de codigos, el
+   *      diagnostico y el alta de solicitudes desde la tablet: ninguno se cruza
+   *      con la eliminacion;
+   *    - si tiene una sesion `CONNECTING` o `ACTIVE`, `409`
+   *      `DEVICE_ACTIVE_ASSISTANCE` y no cambia nada: una asistencia en curso
+   *      no se corta desde aqui;
+   *    - cierra como `CANCELLED` sus solicitudes abiertas. Sin esperar: si una
+   *      esta bloqueada por otra transaccion (una sesion naciendo, la tablet
+   *      cancelando), tambien `409 DEVICE_ACTIVE_ASSISTANCE`;
+   *    - invalida sus codigos de activacion pendientes y revoca su credencial:
+   *      nada de lo que tenia la tablet vuelve a autenticar;
+   *    - escribe `deletedAt` y `isActive = false`.
+   *    O se confirma todo o nada.
+   * 2. Commit, y en el mismo tick: los avisos de las solicitudes cerradas y la
+   *    barrera de revocacion, que cierra sus sockets e invalida cualquier
+   *    handshake o mensaje en vuelo.
+   * 3. `204`, o `500 DEVICE_REVOCATION_INCOMPLETE` si algun efecto de la
+   *    barrera fallo: la eliminacion ya esta confirmada y repetir el `DELETE`
+   *    vuelve a aplicar la barrera (y responde `404`, porque ya no existe).
+   *
+   * No avisa a nadie de la eliminacion en si: si el dispositivo estaba
+   * conectado, el cierre de sus sockets produce el `device:presence-updated`
+   * de siempre, y la consola vuelve a leer `GET /devices`.
+   */
+  async remove(id: string, actor: User): Promise<void> {
+    const outcome = await this.dataSource.transaction(
+      async (manager): Promise<RemovalOutcome> => {
+        const device = await manager.findOne(Device, {
+          where: { id },
+          lock: { mode: 'for_no_key_update' },
+        });
+
+        if (!device) throw new DeviceNotFoundException();
+
+        if (device.deletedAt) return { alreadyDeleted: true };
+
+        if (
+          await this.remoteSessionsService.hasLiveSessionWithin(manager, {
+            deviceId: id,
+          })
+        )
+          throw new DeviceActiveAssistanceException();
+
+        const now = new Date();
+
+        const cancelled = await this.cancelOpenRequests(manager, id, now);
+
+        await revokePendingEnrollments(manager, id, now);
+        await this.deviceCredentialsService.revokeActiveCredentials(
+          manager,
+          id,
+          now,
+        );
+
+        await manager
+          .createQueryBuilder()
+          .update(Device)
+          .set({ deletedAt: now, isActive: false })
+          .where('id = :id', { id })
+          .execute();
+
+        return { alreadyDeleted: false, cancelled };
+      },
+    );
+
+    if (outcome.alreadyDeleted) {
+      // Ya no existe. Se vuelve a levantar la barrera por si la eliminacion
+      // anterior respondio `DEVICE_REVOCATION_INCOMPLETE`: es seguro repetirla.
+      const failures = this.identityRevocationService.revoke(
+        RevocableIdentityKind.DEVICE,
+        id,
+      );
+
+      this.logger.warn(
+        `Device ${id} was already deleted; realtime revocation repeated by admin ${actor.id}` +
+          (failures > 0 ? ` with ${failures} failed step(s)` : ''),
+      );
+
+      if (failures > 0) throw new DeviceRevocationIncompleteException();
+
+      throw new DeviceNotFoundException();
+    }
+
+    this.supportRequestsService.announceCancellations(outcome.cancelled);
+
+    const failures = this.identityRevocationService.revoke(
+      RevocableIdentityKind.DEVICE,
+      id,
+    );
+
+    // Quien, sobre que dispositivo y que solicitudes. Solo ids: nada del
+    // secreto, de los codigos ni de los tokens.
+    this.logger.warn(
+      `Device ${id} deleted by admin ${actor.id}: ` +
+        `${outcome.cancelled.length} open support request(s) cancelled` +
+        (outcome.cancelled.length > 0
+          ? ` (${outcome.cancelled.map((request) => request.id).join(', ')})`
+          : '') +
+        `; credentials and activation codes revoked; realtime access revoked` +
+        (failures > 0 ? ` with ${failures} failed step(s)` : ''),
+    );
+
+    if (failures > 0) throw new DeviceRevocationIncompleteException();
+  }
+
+  /**
+   * `SupportRequestsService.cancelOpenWithin` sin esperar locks: una fila
+   * bloqueada significa que una asistencia del dispositivo esta cambiando en
+   * este momento, y esperarla podria formar un ciclo con la creacion de una
+   * sesion (que bloquea la solicitud antes que el dispositivo).
+   */
+  private async cancelOpenRequests(
+    manager: EntityManager,
+    deviceId: string,
+    now: Date,
+  ): Promise<CancelledSupportRequest[]> {
+    try {
+      return await this.supportRequestsService.cancelOpenWithin(
+        manager,
+        { deviceId },
+        now,
+        { noWait: true },
+      );
+    } catch (error) {
+      if (this.getPostgresError(error)?.code === LOCK_NOT_AVAILABLE)
+        throw new DeviceActiveAssistanceException();
+
+      throw error;
+    }
   }
 
   /**

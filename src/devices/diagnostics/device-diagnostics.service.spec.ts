@@ -62,6 +62,7 @@ const buildDevice = (overrides: Partial<Device> = {}): Device => ({
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: CREATED_AT,
   updatedAt: UPDATED_AT,
   ...overrides,

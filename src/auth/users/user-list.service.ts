@@ -79,7 +79,11 @@ export class UserListService {
     manager: EntityManager,
     { role, isActive, search }: QueryUsersDto,
   ): SelectQueryBuilder<User> {
-    const query = manager.createQueryBuilder(User, 'account');
+    // Las cuentas eliminadas no existen para la API: ni en la pagina ni en el
+    // total.
+    const query = manager
+      .createQueryBuilder(User, 'account')
+      .where('account.deletedAt IS NULL');
 
     if (role !== undefined)
       query.andWhere(':role = ANY(account.roles)', { role });

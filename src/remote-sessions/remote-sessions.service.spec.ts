@@ -94,6 +94,7 @@ const buildDevice = (id: string, publicId: string): Device => ({
   diagnosticsBatteryLevel: null,
   diagnosticsIsCharging: null,
   diagnosticsReportedAt: null,
+  deletedAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 });
@@ -551,6 +552,10 @@ describe('RemoteSessionsService', () => {
 
       findOneByOrFail: (_entity: unknown, where: { id: string }) =>
         Promise.resolve(devices[where.id]),
+
+      // El alta de solicitudes guarda con el repositorio ligado a la
+      // transaccion: aqui, el mismo doble.
+      withRepository: <T>(target: T) => target,
 
       save: async (_entity: unknown, remoteSession: RemoteSession) => {
         const saved = await remoteSessions.save(remoteSession);

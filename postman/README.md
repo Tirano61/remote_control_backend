@@ -185,6 +185,20 @@ takes. It answers `204` with no body. It signs that account out everywhere and
 closes its live assistance, like *Deactivate user*, but leaves it active. Pointed at your own account it signs you out too: run *Login user* again with
 the new password and update `userPassword`.
 
+*Delete user* (01 - Authentication) is not part of the flow either. It deletes the
+account created by *Register user* (`DELETE /auth/users/:id`, `204` with no body): it
+signs it out everywhere, closes its live assistance and cancels the support requests it
+had taken; the account leaves *List users* for good and keeps its sessions in the
+history. Its email is free again, so *Register user* can be run again with the same body.
+Run it after the other requests on that account. Pointed at your own account it answers
+`409` with `code: USER_SELF_DELETION`.
+
+*Create device to delete* and *Delete device* (02 - Devices) are not part of the flow
+either: the first creates a device of its own and stores `{{disposableDeviceId}}`, the
+second deletes it (`DELETE /devices/:id`, `204` with no body). `{{deviceId}}` is never
+touched. A device with a live assistance answers `409` with
+`code: DEVICE_ACTIVE_ASSISTANCE`.
+
 Between steps 03 and 04, *Update device* with `"isActive": false` invalidates the
 generated code for good: enabling the device again does not bring it back, and step 03
 has to be repeated.
@@ -281,9 +295,11 @@ Captured automatically by the test scripts:
 userToken          Login user, Check user status
 userId             Login user, Check user status
 managedUserId      Register user (the CREATED user; Deactivate user,
-                   Reactivate user and Change user password act on it, never
-                   on the logged-in admin)
+                   Reactivate user, Change user password and Delete user act
+                   on it, never on the logged-in admin)
 deviceId           Create device, Generate enrollment, Activate device
+disposableDeviceId Create device to delete (Delete device acts on it, never on
+                   deviceId)
 publicId           Create device, Generate enrollment, Activate device
 enrollmentCode     Generate enrollment
 deviceSecret       Activate device
