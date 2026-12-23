@@ -588,15 +588,23 @@ export const schemaProblems = (report: VerificationReport): string[] => {
   return report.problems.filter((problem) => !data.has(problem));
 };
 
-const describeStatuses = (statuses: readonly MigrationStatus[]): string[] => [
-  'Migrations (from the catalog):',
-  ...statuses.flatMap(({ loaded, state, observed }) => [
-    `  ${loaded.migration.name.padEnd(34)} ${state === 'partial' ? 'PARTIAL: neither before nor after' : state}`,
-    ...(state === 'partial'
-      ? observed.map((item) => `    ${describeChange(item)}`)
-      : []),
-  ]),
-];
+const describeStatuses = (statuses: readonly MigrationStatus[]): string[] => {
+  // Columna alineada aunque un nombre sea largo.
+  const width = Math.max(
+    34,
+    ...statuses.map(({ loaded }) => loaded.migration.name.length + 1),
+  );
+
+  return [
+    'Migrations (from the catalog):',
+    ...statuses.flatMap(({ loaded, state, observed }) => [
+      `  ${loaded.migration.name.padEnd(width)} ${state === 'partial' ? 'PARTIAL: neither before nor after' : state}`,
+      ...(state === 'partial'
+        ? observed.map((item) => `    ${describeChange(item)}`)
+        : []),
+    ]),
+  ];
+};
 
 const describeVerification = (
   report: VerificationReport,
