@@ -148,6 +148,11 @@ export interface RevocationAppOptions {
   keepSchema?: boolean;
   /** Recibe cada sentencia SQL que envia la aplicacion (para contarlas). */
   onQuery?: (query: string, parameters?: unknown[]) => void;
+  /**
+   * Proveedores de produccion sustituidos por un valor (p. ej. otro catalogo de
+   * aplicaciones). Todo lo demas sigue siendo lo de produccion.
+   */
+  overrides?: ReadonlyArray<{ provide: unknown; useValue: unknown }>;
 }
 
 /**
@@ -206,7 +211,7 @@ export const startRevocationApp = async (
   process.env.JWT_SECRET_KEY = REVOCATION_USER_JWT_SECRET;
   process.env.DEVICE_JWT_SECRET = REVOCATION_DEVICE_JWT_SECRET;
 
-  const moduleRef = await Test.createTestingModule({
+  let builder = Test.createTestingModule({
     imports: [
       ConfigModule.forRoot({ ignoreEnvFile: true }),
       TypeOrmModule.forRoot({
@@ -229,7 +234,12 @@ export const startRevocationApp = async (
       SignalingModule,
       HealthModule,
     ],
-  }).compile();
+  });
+
+  for (const { provide, useValue } of options.overrides ?? [])
+    builder = builder.overrideProvider(provide).useValue(useValue);
+
+  const moduleRef = await builder.compile();
 
   const app = moduleRef.createNestApplication<NestExpressApplication>();
   app.useLogger(['error']);
