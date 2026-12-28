@@ -48,7 +48,8 @@ const down = (name: string) =>
   readFileSync(join(REPO_ROOT, 'migrations', `${name}.down.sql`), 'utf8');
 const ADMIN_DELETION_DOWN = down('20261222_admin_deletion');
 const INVENTORY_DOWN = down('20261223_device_application_inventory');
-const [ADMIN_DELETION, INVENTORY] = loadMigrations(REPO_ROOT);
+const ALIAS_DOWN = down('20261228_device_alias');
+const [ADMIN_DELETION, INVENTORY, ALIAS] = loadMigrations(REPO_ROOT);
 const INVENTORY_TABLES = [
   'device_application_inventories',
   'device_applications',
@@ -56,10 +57,10 @@ const INVENTORY_TABLES = [
 
 /**
  * Que migraciones tiene aplicadas una base recien creada: ninguna (produccion
- * antes de la eliminacion administrativa), solo la primera, o todas (el esquema
- * de las entidades).
+ * antes de la eliminacion administrativa), solo la primera, las dos primeras
+ * (produccion antes del alias), o todas (el esquema de las entidades).
  */
-type Stage = 'none' | 'admin-deletion' | 'all';
+type Stage = 'none' | 'admin-deletion' | 'inventory' | 'all';
 
 /** Lo que no son lecturas ni control de la transaccion. */
 const writesOf = (statements: readonly string[]) =>
@@ -154,7 +155,8 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       await onDatabase(
         name,
         async (client) => {
-          await client.query(INVENTORY_DOWN);
+          await client.query(ALIAS_DOWN);
+          if (stage !== 'inventory') await client.query(INVENTORY_DOWN);
           if (stage === 'none') await client.query(ADMIN_DELETION_DOWN);
           await client.query(`
             INSERT INTO "users" ("email", "password", "fullName", "roles")
@@ -174,7 +176,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     return name;
   };
 
-  /** Cada fila de cada tabla, sin `deletedAt` (lo unico que agrega la migracion). */
+  /** Cada fila de cada tabla, sin `deletedAt` ni `alias` (lo que agregan las migraciones). */
   const dataOf = (database: string) =>
     onDatabase(database, async (client) => {
       const result: Record<string, string> = {};
@@ -189,7 +191,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       ])
         result[table] = (
           await client.query<{ data: string }>(
-            `SELECT count(*) || ' ' || md5(coalesce(string_agg((to_jsonb(x) - 'deletedAt')::text, '|' ORDER BY x.id), '')) AS data FROM "${table}" x`,
+            `SELECT count(*) || ' ' || md5(coalesce(string_agg((to_jsonb(x) - 'deletedAt' - 'alias')::text, '|' ORDER BY x.id), '')) AS data FROM "${table}" x`,
           )
         ).rows[0].data;
 
@@ -202,7 +204,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       columns: (
         await client.query<{ c: string }>(
           `SELECT table_name || '.' || column_name AS c FROM information_schema.columns
-            WHERE table_schema = 'public' AND column_name = 'deletedAt' ORDER BY 1`,
+            WHERE table_schema = 'public' AND column_name IN ('deletedAt', 'alias') ORDER BY 1`,
         )
       ).rows.map(({ c }) => c),
       constraints: (
@@ -241,7 +243,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     inventory: [],
   };
   const AFTER = {
-    columns: ['devices.deletedAt', 'users.deletedAt'],
+    columns: ['devices.alias', 'devices.deletedAt', 'users.deletedAt'],
     constraints: [
       'CHK_devices_deleted_inactive',
       'CHK_devices_diagnostics_battery_level',
@@ -253,7 +255,16 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     inventory: ['device_application_inventories 2', 'device_applications 3'],
   };
   /** Produccion con la eliminacion administrativa ya aplicada. */
-  const ADMIN_DELETION_ONLY = { ...AFTER, inventory: [] };
+  const ADMIN_DELETION_ONLY = {
+    ...AFTER,
+    columns: ['devices.deletedAt', 'users.deletedAt'],
+    inventory: [],
+  };
+  /** Produccion con las dos primeras aplicadas: la situacion antes del alias. */
+  const WITHOUT_ALIAS = {
+    ...AFTER,
+    columns: ['devices.deletedAt', 'users.deletedAt'],
+  };
 
   let runs = 0;
 
@@ -395,7 +406,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     );
     expect(result.output).toContain('CREATE TABLE "device_applications" (');
     expect(result.output).toMatch(
-      /2 migration\(s\) to apply, in this order, each in its own transaction/,
+      /3 migration\(s\) to apply, in this order, each in its own transaction/,
     );
     expect(result.output).toMatch(/users \(owned by this role\)/);
     expect(result.output).toMatch(
@@ -419,10 +430,10 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(result.code).toBe(EXIT_VERIFICATION_FAILED);
     expect(result.output).toMatch(
-      /Migrations:\s+20261222_admin_deletion pending, 20261223_device_application_inventory pending/,
+      /Migrations:\s+20261222_admin_deletion pending, 20261223_device_application_inventory pending, 20261228_device_alias pending/,
     );
-    // 6 de la eliminacion administrativa; 2 tablas y 2 claves foraneas.
-    expect(result.output).toMatch(/Pending \(TypeORM\):\s+10 statement\(s\)/);
+    // 6 de la eliminacion administrativa; 2 tablas y 2 claves foraneas; 1 columna.
+    expect(result.output).toMatch(/Pending \(TypeORM\):\s+11 statement\(s\)/);
     expect(result.output).toMatch(/not every migration is applied/);
     // Las filas no son un problema del esquema.
     expect(result.output).not.toMatch(/PROBLEM: Table \w+ has \d+ row/);
@@ -452,6 +463,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     expect(writesOf(result.statements)).toEqual([
       ADMIN_DELETION.body,
       INVENTORY.body,
+      ALIAS.body,
     ]);
     expect(result.statements).toContain(
       'SELECT pg_try_advisory_xact_lock($1, $2) AS "locked"',
@@ -616,8 +628,56 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     expect((await run(['--verify'], urlOf(database))).code).toBe(EXIT_OK);
   });
 
+  it('20261228_device_alias sobre produccion actual (las dos anteriores aplicadas): aplica solo esa y las filas siguen iguales', async () => {
+    const database = await createDatabase('alias', { stage: 'inventory' });
+    const data = await dataOf(database);
+
+    expect(await objectsOf(database)).toEqual(WITHOUT_ALIAS);
+
+    const checked = await run(['--check'], urlOf(database));
+
+    expect(checked.code).toBe(EXIT_OK);
+    expect(checked.output).toMatch(/20261222_admin_deletion\s+applied/);
+    expect(checked.output).toMatch(
+      /20261223_device_application_inventory\s+applied/,
+    );
+    expect(checked.output).toMatch(/20261228_device_alias\s+pending/);
+    expect(checked.output).toMatch(/1 migration\(s\) to apply/);
+    expect(checked.output).toContain('ALTER TABLE "devices" ADD "alias" text;');
+    expect(writesOf(checked.statements)).toEqual([]);
+    expect(await objectsOf(database)).toEqual(WITHOUT_ALIAS);
+
+    const result = await run(
+      ['--execute', '--confirm', tokenOf(checked.output)],
+      urlOf(database),
+    );
+
+    expect(result.code).toBe(EXIT_OK);
+    expect(writesOf(result.statements)).toEqual([ALIAS.body]);
+    expect(result.output).toMatch(/Committed: 20261228_device_alias\./);
+    expect(result.output).toMatch(/Pending \(TypeORM\):\s+0 statement\(s\)/);
+    expect(await objectsOf(database)).toEqual(AFTER);
+    expect(await dataOf(database)).toEqual(data);
+    expect(
+      await onDatabase(
+        database,
+        async (client) =>
+          (
+            await client.query<{ alias: string | null }>(
+              `SELECT DISTINCT "alias" FROM "devices"`,
+            )
+          ).rows,
+      ),
+    ).toEqual([{ alias: null }]);
+
+    const again = await run(['--check'], urlOf(database));
+
+    expect(again.output).toMatch(/Nothing to apply/);
+    expect((await run(['--verify'], urlOf(database))).code).toBe(EXIT_OK);
+  });
+
   describe('20261223_device_application_inventory, con la eliminacion administrativa ya aplicada', () => {
-    it('--check muestra solo la del inventario; --execute la aplica sola y las filas siguen iguales', async () => {
+    it('--check muestra las que faltan; --execute aplica solo esas, en orden, y las filas siguen iguales', async () => {
       const database = await createDatabase('inventory', {
         stage: 'admin-deletion',
       });
@@ -633,7 +693,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
         /20261223_device_application_inventory\s+pending/,
       );
       expect(checked.output).toMatch(
-        /1 migration\(s\) to apply, in this order/,
+        /2 migration\(s\) to apply, in this order/,
       );
       expect(checked.output).not.toContain(ADMIN_DELETION.sha256);
       expect(checked.output).toContain(INVENTORY.sha256);
@@ -645,7 +705,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       );
 
       expect(result.code).toBe(EXIT_OK);
-      expect(writesOf(result.statements)).toEqual([INVENTORY.body]);
+      expect(writesOf(result.statements)).toEqual([INVENTORY.body, ALIAS.body]);
       expect(result.output).toMatch(
         /Committed: 20261223_device_application_inventory\./,
       );

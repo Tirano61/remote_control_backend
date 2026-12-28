@@ -1042,6 +1042,7 @@ describe('eliminacion administrativa de usuarios y dispositivos (PostgreSQL + So
             id: tablet.device.id,
             publicId: tablet.device.publicId,
             name: tablet.device.name,
+            alias: null,
           },
         }),
       ]);
