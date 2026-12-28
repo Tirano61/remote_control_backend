@@ -9,11 +9,13 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { User } from '../auth/entities/user.entity';
 import { ValidRoles } from '../auth/interfaces/valid-roles';
+import { DeviceSearchPipe } from './device-search.pipe';
 import { DeviceEnrollmentService } from './device-enrollment.service';
 import { DevicesService } from './devices.service';
 import { CreateDeviceDto } from './dto/create-device.dto';
@@ -42,10 +44,13 @@ export class DevicesController {
     return this.devicesService.create(createDeviceDto);
   }
 
-  /** Incluye `isOnline`, la presencia en tiempo real de cada dispositivo. */
+  /**
+   * Incluye `isOnline`, la presencia en tiempo real de cada dispositivo.
+   * `?search=` filtra por nombre, alias o `publicId`.
+   */
   @Get()
-  findAll() {
-    return this.devicesService.findAll();
+  findAll(@Query('search', DeviceSearchPipe) search?: string) {
+    return this.devicesService.findAll(search);
   }
 
   @Get(':id')

@@ -466,15 +466,14 @@ startup recovery may close the live assistances as `SYSTEM`. It only looks at mi
 tables and columns, not at types, indexes or constraints.
 
 The reviewed SQL of each migration is kept in [migrations/](../migrations/README.md), with
-its way back when there is one. Pending for the production database created on
-2026-12-17: `20261222_admin_deletion.up.sql` (deleting users and devices), before the
-release that brings `DELETE /auth/users/:id` and `DELETE /devices/:id`. Its deployment on
-2026-12-23 failed for that reason and went back to `f9e9e80`. Also pending, before the
-release that brings `PUT /device/applications` and `GET /devices/:id/applications`:
-`20261223_device_application_inventory.up.sql` (two new tables, nothing existing changes),
-with its own [step-by-step procedure](../migrations/README.md#20261223_device_application_inventory-step-by-step).
-The command applies, in order, whichever of the two is still pending; `--check` says
-which.
+its way back when there is one. In the production database, `20261222_admin_deletion` and
+`20261223_device_application_inventory` are applied and verified (stated on 2026-12-28).
+The deployment of the first, on 2026-12-23, was tried before applying it: it failed and
+went back to `f9e9e80`. **Pending**, before merging the release that brings
+`PUT /device/alias`: `20261228_device_alias.up.sql` (one nullable column), with its own
+[step-by-step procedure](../migrations/README.md#20261228_device_alias-step-by-step).
+This paragraph can be out of date; `--check` looks at the database and says which are
+pending.
 
 A further step, when wanted: the role in `DATABASE_URL` without permission to change
 tables.

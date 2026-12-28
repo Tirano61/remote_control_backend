@@ -135,6 +135,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
 * the same applies to query strings: an undocumented query parameter makes a
   request with a query DTO (`GET /support-requests`,
   `GET /remote-sessions/history`, `GET /auth/users`) fail with `400`.
+  `GET /devices` has none: it reads `search` and ignores any other parameter.
 
 ### Common errors
 
@@ -149,8 +150,8 @@ A global `ValidationPipe` runs with `whitelist: true` and
       does not allow the requested transition.
 429 — Rate limit reached. With a code in the endpoints that document one: the
       three public ones that check a secret, PATCH /auth/users/:id/password,
-      POST /device/diagnostics, PUT /device/applications and the two
-      ice-config endpoints. Without a code it comes from the reverse proxy,
+      POST /device/diagnostics, PUT /device/applications, PUT /device/alias
+      and the two ice-config endpoints. Without a code it comes from the reverse proxy,
       which has its own limits: treat it as a transient failure of any request.
 500 — Unexpected server error.
 503 — Only GET /health/ready: this instance cannot serve requests yet.
@@ -200,6 +201,7 @@ DEVICE_APPLICATIONS_UNKNOWN_PACKAGE
                              400     PUT /device/applications
 DEVICE_APPLICATIONS_RATE_LIMITED
                              429     PUT /device/applications
+DEVICE_ALIAS_RATE_LIMITED    429     PUT /device/alias
 ICE_CONFIG_RATE_LIMITED      429     GET /remote-sessions/:id/ice-config
                                      GET /device/remote-sessions/:id/ice-config
 ```
@@ -223,6 +225,7 @@ what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
 [POST /device/diagnostics](#post-devicediagnostics);
 `DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` and `DEVICE_APPLICATIONS_RATE_LIMITED` in
 [PUT /device/applications](#put-deviceapplications);
+`DEVICE_ALIAS_RATE_LIMITED` in [PUT /device/alias](#put-devicealias);
 `ICE_CONFIG_RATE_LIMITED` in
 [GET /remote-sessions/:id/ice-config](#get-remote-sessionsidice-config).
 
@@ -1190,6 +1193,47 @@ routes: `GET /devices` does not list it and its id answers `404 DEVICE_NOT_FOUND
 
 The tablet never calls these routes.
 
+## Name, alias and publicId
+
+A device is identified by three independent fields. None is derived from another, and
+the client decides how to show them.
+
+| | What it is | Who writes it | Can be `null` | Unique |
+|---|---|---|---|---|
+| `publicId` | The identifier. Never changes | the backend, once | no | yes |
+| `name` | The **administrative** name or description. Free text: it can hold the customer, the place and the scale (`Akron - Planta Norte - Balanza 1`). The backend has no separate customer field and does not split this one | an `admin` | yes | no |
+| `alias` | The name the person using the tablet gave it (`Balanza Planta Norte`) | the tablet itself ([PUT /device/alias](#put-devicealias)) or an `admin` ([PATCH /devices/:id](#patch-devicesid)) | yes | no |
+
+The three travel together in every read that shows a device: `POST`, `GET` and
+`PATCH /devices`, `GET /support-requests`, the live session
+(`/remote-sessions`, `/device/remote-sessions`), and `GET /remote-sessions/history`.
+They are always the **current** values, never the ones at the time of the assistance.
+
+If the tablet and an admin change the alias at the same time, both get `200` and the
+**last committed** change stays. There is no conflict error, and a `PATCH` without
+`alias` never overwrites the one the tablet just saved.
+
+The alias survives disconnecting, updating the app, disabling and enabling the device and
+re-enrolling it (it belongs to the device, not to the credential): a tablet handed to
+another customer keeps it until somebody changes it. For what happens on deletion see
+[What is deleted and what is kept (devices)](#what-is-deleted-and-what-is-kept-devices).
+
+Every effective edit of a device emits `device:updated` on `/technicians`: see
+[REALTIME.md](REALTIME.md#deviceupdated).
+
+### Alias rules
+
+The same for the tablet and for an admin:
+
+* a string or `null`; leading and trailing whitespace is removed and inner spaces are
+  kept. What is left empty is stored as `null`: no alias;
+* at most **60** characters (Unicode code points) after trimming;
+* one line of printable text: no control or format characters (Unicode `\p{C}`: tabs,
+  the null character, bidi overrides, zero-width characters and joiners, so an emoji
+  made of several joined ones is refused) and no line separators;
+* letters with accents, symbols and case are stored as sent;
+* it does not have to be unique.
+
 ## POST /devices
 
 ```text
@@ -1209,6 +1253,7 @@ Request:
 ```json
 {
   "name": "Tablet Tolva 01",
+  "alias": "Balanza Planta Norte",
   "manufacturer": "Samsung",
   "model": "SM-X210",
   "androidVersion": "14",
@@ -1218,7 +1263,8 @@ Request:
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `name` | string | no | 1–100 |
+| `name` | string | no | 1–100. See [Name, alias and publicId](#name-alias-and-publicid) |
+| `alias` | string or `null` | no | Up to 60 characters, see [Alias rules](#alias-rules). `null` or blank: no alias |
 | `manufacturer` | string | no | 1–100 |
 | `model` | string | no | 1–100 |
 | `androidVersion` | string | no | 1–50 |
@@ -1233,6 +1279,7 @@ Response 201:
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "publicId": "384-729-142",
   "name": "Tablet Tolva 01",
+  "alias": "Balanza Planta Norte",
   "manufacturer": "Samsung",
   "model": "SM-X210",
   "androidVersion": "14",
@@ -1283,7 +1330,20 @@ All devices that are not deleted, newest first (`createdAt DESC`). Each row carr
 its current `isOnline`.
 
 Request:
-No body, no query parameters.
+No body.
+
+| Param | Type | Required | Constraints |
+|---|---|---|---|
+| `search` | string | no | 1–100 characters after trimming, once |
+
+`GET /devices?search=akron` returns only the devices whose `name`, `alias` or `publicId`
+contains the text, ignoring case and accents (`bascula` finds `Báscula`); `%` and `_` are
+plain text. A search of only digits and separators (space, `-`, `.`) also matches the
+`publicId` without its dashes: `384729142` finds `384-729-142`. It does **not** search
+`manufacturer` or `model`. Same order and same objects; no match is `200` with `[]`.
+
+Without `search` the response is the whole list, as always. The search is optional: a
+client that already holds the list can filter it itself by the same three fields.
 
 Response 200:
 
@@ -1293,6 +1353,7 @@ Response 200:
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "publicId": "384-729-142",
     "name": "Tablet Tolva 01",
+    "alias": "Balanza Planta Norte",
     "manufacturer": "Samsung",
     "model": "SM-X210",
     "androidVersion": "14",
@@ -1317,6 +1378,7 @@ Response 200:
 Errors:
 
 ```text
+400 — search is empty, longer than 100 characters, repeated or has a null character.
 401 — Not authenticated.
 403 — Authenticated without role admin/tecnico.
 ```
@@ -1722,13 +1784,14 @@ Request:
 ```json
 {
   "name": "Tablet Tolva 02",
-  "isActive": false
+  "alias": "Balanza Planta Sur"
 }
 ```
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `name` | string | no | 1–100 |
+| `name` | string | no | 1–100. See [Name, alias and publicId](#name-alias-and-publicid) |
+| `alias` | string or `null` | no | Up to 60 characters, see [Alias rules](#alias-rules). `null` or blank: no alias |
 | `manufacturer` | string | no | 1–100 |
 | `model` | string | no | 1–100 |
 | `androidVersion` | string | no | 1–50 |
@@ -1786,9 +1849,17 @@ Activation codes do not come back either: one issued before the deactivation ans
 generate another. (Until Backend Prompt 50 such a code worked again.)
 
 Repeating `isActive: false` on an inactive device is harmless: no session is
-closed and nothing is emitted. A body without `isActive: false` (renaming the
-device, for example) does not revoke anything, unless the device was already
+closed and nothing is emitted. A body without `isActive: false` (changing the
+name or the alias, for example) does not revoke anything, unless the device was already
 inactive, in which case it is handled as above with nothing left to close.
+
+When the edit changed at least one field, `device:updated` is emitted on `/technicians`
+after the commit. Editing `name` or `alias` does not touch the device's connections, its
+support requests or a live remote session.
+
+`name: null` is accepted and leaves the device without an administrative name. This API
+then answers `name: null`; the tablet receives its `publicId` instead (see
+[The name the tablet receives](#the-name-the-tablet-receives)).
 
 ## POST /devices/:id/enrollment
 
@@ -1967,9 +2038,9 @@ After the `204`:
 
 | | |
 |---|---|
-| The device row | Kept, marked deleted and inactive: `id`, `publicId`, name, technical data and timestamps stay. No administrative endpoint returns it any more |
+| The device row | Kept, marked deleted and inactive: `id`, `publicId`, name, alias, technical data and timestamps stay. No administrative endpoint returns it any more |
 | Credential and activation codes | Kept as rows, revoked: none authenticates again |
-| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `device: { id, publicId, name }`, and the `deviceId` filter still works |
+| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `device: { id, publicId, name, alias }` (the last values it had: nobody can edit them any more), and the `deviceId` filter still works |
 | Support requests | Open ones: `CANCELLED`. Terminal ones are not touched and keep appearing in `GET /support-requests`, with their `device` block |
 | Application inventory | Kept in PostgreSQL, not readable: `GET /devices/:id/applications` answers `404 DEVICE_NOT_FOUND` |
 
@@ -2058,8 +2129,9 @@ Request:
 | `androidVersion` | string | no | 1–50 |
 | `appVersion` | string | no | 1–50 |
 
-No other field is accepted — `id`, `name` and `isActive` in particular are not
-settable by the device.
+No other field is accepted — `id`, `name`, `alias` and `isActive` in particular are
+not settable here. The device sets its alias afterwards, with
+[PUT /device/alias](#put-devicealias).
 
 Response 200:
 
@@ -2069,6 +2141,7 @@ Response 200:
   "deviceId": "550e8400-e29b-41d4-a716-446655440000",
   "publicId": "384-729-142",
   "name": "Tablet Tolva 01",
+  "alias": "Balanza Planta Norte",
   "deviceSecret": "<opaque base64url secret>"
 }
 ```
@@ -2083,6 +2156,8 @@ Errors:
 ```
 
 Notes:
+`alias` is the one the device already had, or `null`: a re-enrollment keeps it.
+
 `deviceSecret` is delivered **once and only here**. The tablet must persist it
 in secure storage; if it is lost the device has to be enrolled again. The
 backend keeps only a hash of it and never returns it again.
@@ -2106,6 +2181,15 @@ A successful activation on a device that already had a credential is a
 
 The tablet reconnects with the Device JWT obtained from the new
 `deviceSecret`. Credentials of other devices are never affected.
+
+### The name the tablet receives
+
+In the three responses that identify the device to the tablet (this one,
+`POST /device-auth/login` and `GET /device-auth/check-status`) `name` is **always a
+non-empty string**: the administrative name or, when the device has none, its
+`publicId`. Android apps up to 1.1.0 cannot read these responses with `name: null`; here
+that happened with the code already used and the `deviceSecret` lost. It is a value to
+show, nothing is stored: `GET /devices` keeps answering `name: null`.
 
 ---
 
@@ -2146,6 +2230,7 @@ Response 200:
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "publicId": "384-729-142",
   "name": "Tablet Tolva 01",
+  "alias": "Balanza Planta Norte",
   "isActive": true,
   "token": "<device jwt>"
 }
@@ -2257,6 +2342,7 @@ Response 200:
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "publicId": "384-729-142",
   "name": "Tablet Tolva 01",
+  "alias": "Balanza Planta Norte",
   "isActive": true
 }
 ```
@@ -2717,6 +2803,74 @@ Limitations:
 
 ---
 
+# Device alias — Device
+
+Mounted under `/device/alias` and protected with `@DeviceAuth()`. The device and the
+credential always come from the Device JWT; the body accepts no identifier.
+
+## PUT /device/alias
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT. A User JWT (technician or admin) is rejected with `401`.
+
+Description:
+Sets, changes or removes the alias of the authenticated device. It cannot touch another
+device nor any other field.
+
+Request, to set or change it:
+
+```json
+{ "alias": "Balanza Planta Norte" }
+```
+
+Request, to remove it (`""` or only spaces do the same):
+
+```json
+{ "alias": null }
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `alias` | string or `null` | **yes** | See [Alias rules](#alias-rules): at most 60 characters after trimming, one printable line |
+
+A body without `alias` is `400`, not a removal. So is any other property (`name`,
+`publicId`, `deviceId`, `isActive`...).
+
+Response 200: the alias as it was stored, already trimmed.
+
+```json
+{ "alias": "Balanza Planta Norte" }
+```
+
+Errors:
+
+```text
+400 — Validation failed. Nothing changed.
+401 — Token missing, invalid, expired or of a user; device disabled or deleted;
+      credential revoked by a re-enrollment, also while the request was running.
+429 — code DEVICE_ALIAS_RATE_LIMITED: 10 changes in a burst, then one every 6 s, per
+      device. Nothing changed. `retryAfterSeconds` says how long to wait.
+500 — The database failed. Nothing changed; retrying is safe.
+```
+
+Notes:
+There is no `GET`: the current alias comes in `POST /device-auth/login`,
+`GET /device-auth/check-status` and `POST /device-enrollment/activate`. An admin can
+change it too, and no event tells the tablet: read `check-status` when opening the
+screen that shows or edits it.
+
+Repeating the same request is safe. A change moves `updatedAt` and emits
+`device:updated` to the technicians; sending the alias it already has does neither.
+
+It does not affect presence, support requests or a live remote session: it can be used
+during an assistance.
+
+---
+
 # Support requests — Device
 
 Mounted under the `/support-requests` prefix and protected as a whole with
@@ -3017,6 +3171,7 @@ Response 200:
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "publicId": "384-729-142",
       "name": "Tablet Tolva 01",
+      "alias": "Balanza Planta Norte",
       "manufacturer": "Samsung",
       "model": "SM-X210",
       "isOnline": true
@@ -3168,6 +3323,7 @@ Response 200 — with a live session:
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "publicId": "384-729-142",
       "name": "Tablet Tolva 01",
+      "alias": "Balanza Planta Norte",
       "isOnline": true
     },
     "technician": {
@@ -3384,6 +3540,7 @@ Response 201:
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "publicId": "384-729-142",
     "name": "Tablet Tolva 01",
+    "alias": "Balanza Planta Norte",
     "isOnline": true
   },
   "technician": {
@@ -3487,6 +3644,7 @@ Response 200 — with a live session:
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "publicId": "384-729-142",
       "name": "Tablet Tolva 01",
+      "alias": "Balanza Planta Norte",
       "isOnline": true
     },
     "technician": {
@@ -3603,7 +3761,8 @@ Response 200:
       "device": {
         "id": "550e8400-e29b-41d4-a716-446655440000",
         "publicId": "384-729-142",
-        "name": "Tablet Tolva 01"
+        "name": "Tablet Tolva 01",
+        "alias": "Balanza Planta Norte"
       },
       "technician": {
         "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
@@ -3630,7 +3789,7 @@ Response 200:
 | `items[].endedAt` | When the session closed. `null` while it is live. |
 | `items[].endedBy` | Who closed it: `TECHNICIAN`, `DEVICE` or `SYSTEM`. `null` while it is live. |
 | `items[].activeDurationSeconds` | Effective remote-control time, see below. |
-| `items[].device` | `id`, `publicId`, `name` (nullable). No presence: `isOnline` is not part of the history. |
+| `items[].device` | `id`, `publicId`, `name` (nullable), `alias` (nullable). No presence: `isOnline` is not part of the history. |
 | `items[].technician` | `id` and `name` only. |
 
 Each history item is **not** the same object as `GET /remote-sessions/:id`: it
@@ -3707,10 +3866,15 @@ shift later pages by one. Clients that need a frozen listing should pin
 
 Sensitive data: the response contains no tokens, credentials, password hashes,
 emails, roles or `tokenVersion`; the query only reads the technician's `id` and
-`fullName` and the device's `id`, `publicId` and `name`.
+`fullName` and the device's `id`, `publicId`, `name` and `alias`.
+
+**Not a snapshot.** `device.name` and `device.alias` are the values the device has
+**now**, not the ones it had during the assistance: renaming a device changes how all its
+past sessions are shown. The backend does not keep the earlier values. The identity that
+never changes is `publicId`.
 
 Deleted devices and accounts (`DELETE /devices/:id`, `DELETE /auth/users/:id`) keep
-their sessions here, with `device` and `technician` exactly as they were, and the
+their sessions here, with `device` and `technician` as they were when deleted, and the
 `deviceId` and `technicianId` filters keep working with their ids. The history never
 loses a session because of a deletion.
 

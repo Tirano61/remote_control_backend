@@ -14,12 +14,21 @@ export class RemoteSessionHistoryDeviceDto {
 
   publicId: string;
 
+  /** Nombre ACTUAL del dispositivo, no el del momento de la asistencia. */
   name: string | null;
+
+  /** Alias ACTUAL del dispositivo: tampoco es una fotografia historica. */
+  alias: string | null;
 
   static fromEntity(
     device: RemoteSession['device'],
   ): RemoteSessionHistoryDeviceDto {
-    return { id: device.id, publicId: device.publicId, name: device.name };
+    return {
+      id: device.id,
+      publicId: device.publicId,
+      name: device.name,
+      alias: device.alias,
+    };
   }
 }
 
@@ -85,7 +94,7 @@ export class RemoteSessionHistoryItemDto {
 
   technician: SupportRequestTechnicianDto;
 
-  /** Requiere `device` (id, publicId, name) y `technician` (id, fullName). */
+  /** Requiere `device` (id, publicId, name, alias) y `technician` (id, fullName). */
   static fromEntity(remoteSession: RemoteSession): RemoteSessionHistoryItemDto {
     return {
       id: remoteSession.id,

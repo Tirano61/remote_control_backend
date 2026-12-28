@@ -32,9 +32,25 @@ export class Device {
   @Column('text', { unique: true })
   publicId: string;
 
-  /** Nombre descriptivo asignado por el tecnico (ej. `Tablet Tolva 01`). */
+  /**
+   * Nombre o descripcion ADMINISTRATIVA (ej. `Tablet Tolva 01`, o `Akron -
+   * Planta Norte - Balanza 1`). Texto libre: puede llevar cliente, lugar y
+   * balanza. Solo lo edita un admin; la tablet nunca.
+   */
   @Column('text', { nullable: true })
   name: string | null;
+
+  /**
+   * Alias que elige quien usa la tablet (ej. `Balanza Planta Norte`), con
+   * `PUT /device/alias`; un admin tambien puede editarlo. Independiente de
+   * `name` y `null` si no tiene.
+   *
+   * Se conserva al desconectarse, actualizar la app, deshabilitar, re-enrolar y
+   * eliminar (borrado logico): es del dispositivo, no de la credencial. No es
+   * unico ni identifica nada: eso es `publicId`.
+   */
+  @Column('text', { nullable: true })
+  alias: string | null;
 
   @Column('text', { nullable: true })
   manufacturer: string | null;

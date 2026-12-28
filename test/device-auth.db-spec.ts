@@ -312,7 +312,7 @@ describe('POST /device-auth/login contra PostgreSQL', () => {
     );
 
     expect(Object.keys(response.body as object).sort()).toEqual(
-      ['id', 'isActive', 'name', 'publicId', 'token'].sort(),
+      ['id', 'alias', 'isActive', 'name', 'publicId', 'token'].sort(),
     );
     expect(response.body).toMatchObject({ id: device.id, isActive: true });
 

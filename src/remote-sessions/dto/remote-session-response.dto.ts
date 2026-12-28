@@ -15,6 +15,9 @@ export class RemoteSessionDeviceDto {
 
   name: string | null;
 
+  /** Alias elegido en la tablet, o `null`. Independiente de `name`. */
+  alias: string | null;
+
   /** Presencia en tiempo real. No es una columna y no se persiste. */
   isOnline: boolean;
 
@@ -26,6 +29,7 @@ export class RemoteSessionDeviceDto {
       id: device.id,
       publicId: device.publicId,
       name: device.name,
+      alias: device.alias,
       isOnline,
     };
   }

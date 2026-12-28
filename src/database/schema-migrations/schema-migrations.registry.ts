@@ -172,4 +172,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       },
     ],
   },
+  {
+    // Alias del dispositivo, editable desde la tablet: una columna.
+    name: '20261228_device_alias',
+    file: 'migrations/20261228_device_alias.up.sql',
+    changes: [
+      { kind: 'column', table: 'devices', name: 'alias', change: 'adds' },
+    ],
+  },
 ];

@@ -60,6 +60,7 @@ const buildDevice = (id: string, publicId: string): Device => ({
   id,
   publicId,
   name: `Tablet ${publicId}`,
+  alias: null,
   manufacturer: 'Samsung',
   model: 'SM-X210',
   androidVersion: '14',

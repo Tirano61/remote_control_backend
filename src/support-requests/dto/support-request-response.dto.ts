@@ -44,6 +44,9 @@ export class SupportRequestDeviceDto {
 
   name: string | null;
 
+  /** Alias elegido en la tablet, o `null`. Independiente de `name`. */
+  alias: string | null;
+
   manufacturer: string | null;
 
   model: string | null;
@@ -59,6 +62,7 @@ export class SupportRequestDeviceDto {
       id: device.id,
       publicId: device.publicId,
       name: device.name,
+      alias: device.alias,
       manufacturer: device.manufacturer,
       model: device.model,
       isOnline,

@@ -13,6 +13,7 @@ change on their own when the backend starts.
 |---|---|---|
 | `20261222_admin_deletion.up.sql` | `deletedAt` in `users` and `devices` (logical deletion), the email unique only among accounts that are not deleted, and a CHECK so that something deleted is never active | `20261222_admin_deletion.down.sql`, only while nothing has been deleted |
 | `20261223_device_application_inventory.up.sql` | Two new tables for the application inventory of each device (`PUT /device/applications`, `GET /devices/:id/applications`): `device_application_inventories` and `device_applications`, with their foreign keys. Changes nothing that exists | `20261223_device_application_inventory.down.sql`, always; it deletes the inventories received (the tablets send them again) |
+| `20261228_device_alias.up.sql` | One nullable column, `devices.alias` (`PUT /device/alias`). Changes nothing that exists; every device starts without alias | `20261228_device_alias.down.sql`, always; it **deletes the aliases**, and they do not come back on their own |
 
 ---
 
@@ -111,7 +112,7 @@ as one, because it is meant for a database that was just created).
 
 | It says | What happened | What to do |
 |---|---|---|
-| `55P03` ... `lock_timeout` | Another transaction held a lock on a table longer than the file waits (`20261222` and `20261223`: 5 s). Requests to that table waited at most that long | Nothing changed. `--check` and try again in a moment |
+| `55P03` ... `lock_timeout` | Another transaction held a lock on a table longer than the file waits (5 s in all of them). Requests to that table waited at most that long | Nothing changed. `--check` and try again in a moment |
 | `PARTIAL: neither before nor after` | The schema was changed by hand | Nothing changed. Find out what with `db:bootstrap:production -- --verify`; do not force it |
 | `does not own` | The URL is not the one of the owner | Nothing changed. The owner's URL |
 | `cannot create tables in schema` | A pending migration creates a table, and this role cannot create in the schema | Nothing changed. The URL of the owner of the database |
@@ -133,7 +134,7 @@ no `migrations/` folder. Tests check that no script of the deployment mentions i
 ### `20261223_device_application_inventory`, step by step
 
 Before deploying the release that brings `PUT /device/applications` and
-`GET /devices/:id/applications`. Nobody has applied it to production: these are the steps
+`GET /devices/:id/applications`. It is already applied to production: these were the steps
 to review and follow.
 
 What it does: creates two **empty** tables and their two foreign keys, in one transaction
@@ -208,6 +209,72 @@ Going back:
   the inventories received; tablets send theirs again when a release that uses them is
   back. Afterwards `--check` shows the migration as `pending` again.
 
+### `20261228_device_alias`, step by step
+
+**Before the merge**, not after: with `BACKEND_AUTO_DEPLOY` the merge deploys. The
+command and the file come with the branch, so it runs from the branch. Nobody has applied
+it to production: these are the steps.
+
+What it does: `ALTER TABLE "devices" ADD "alias" text`. A nullable column without default:
+PostgreSQL does not rewrite the table nor read its rows. It holds an `ACCESS EXCLUSIVE`
+lock on `devices` for a few milliseconds, so reads and writes of that table wait for it.
+If a transaction is using `devices`, the migration waits at most 5 s (and the requests
+that arrive meanwhile wait behind it), gives up with `55P03` and changes nothing.
+
+1. **Branch**, on the development computer, without `DATABASE_URL` or `PG*` in the
+   terminal:
+
+   ```bash
+   git switch feature/backend-device-alias
+   npm ci
+   ```
+
+2. **Back up.** In Neon, create a branch of the production branch at the current point in
+   time; write down its name and the time.
+3. **Check** (read only):
+
+   ```bash
+   npm run db:migrate:production -- --check
+   ```
+
+   Go on only with all of this:
+   * `Target: production`, the expected database, `vs development: another server`;
+   * `20261222_admin_deletion  applied` and
+     `20261223_device_application_inventory  applied` (both were applied to production
+     before this one; the command does not take it for granted, it looks);
+   * `20261228_device_alias  pending`, `1 migration(s) to apply`, and as its SQL only the
+     `lock_timeout` and the `ALTER TABLE` above;
+   * `devices (owned by this role)`.
+
+   Stop if an earlier one says `pending`, if any says `PARTIAL`, or if the database is not
+   the expected one.
+4. **Apply**, with the token `--check` printed:
+
+   ```bash
+   npm run db:migrate:production -- --execute --confirm <token>
+   ```
+
+   Expected: `Committed: 20261228_device_alias.`, `Pending (TypeORM):   0 statement(s)` and
+   exit `0`. On `55P03` nothing changed: `--check` again and retry in a moment.
+5. **Verify** (read only): `npm run db:migrate:production -- --verify`, exit `0`; and that
+   production still works: `GET /health/ready` answers `200` and the console lists the
+   devices. The running release does not know the column.
+6. **Merge and deploy**, only now.
+7. **After deploying**: `GET /health/ready` is `200`, and `GET /devices` carries
+   `alias: null` in every device.
+
+Going back:
+
+* **The release.** Activate the previous one as usual. It works on the new schema, ignores
+  the column and keeps the aliases, which show again when the new release returns.
+* **The schema**, only to remove the feature for good and with no running release that uses
+  it: `20261228_device_alias.down.sql`, with the owner's URL. It deletes the aliases; its
+  header has the query to save them first.
+* **If it was deployed without the migration**: the release does not become ready
+  (`Not ready: the database schema lacks devices.alias`) and the deployment returns to the
+  previous one, but until then (up to 90 s) every request that reads a device answers `500`
+  and live assistances may be closed as `SYSTEM`. Apply the migration and deploy again.
+
 ---
 
 ## Writing a migration
@@ -266,3 +333,12 @@ applied twice it fails on its first statement; with a transaction writing to `de
 waits 5 s, fails with `55P03` and changes nothing, and with a row of `devices` locked
 `FOR NO KEY UPDATE` it applies; the previous release is ready on the new schema and the
 new one is not ready on the previous schema.
+
+With `20261228_device_alias` (PostgreSQL 18.7): the three pending, applied in order; only
+the alias pending (production as it is now), applying only its body with the rows
+unchanged. `test/device-alias-migration.db-spec.ts`: `down` and `up` leave exactly the
+schema of the entities and the same rows, a second `up` fails with `42701`, and with a
+transaction using `devices` it waits 5 s, fails with `55P03` and changes nothing. In a
+lab with both releases compiled and in production mode: applied with the previous one
+serving requests, none failed; the previous one works on the new schema and after a
+rollback, keeping the aliases; the new one is not ready without the column.

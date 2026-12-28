@@ -253,7 +253,7 @@ describe('SCHEMA_MIGRATIONS', () => {
         .filter((change) => change.table === table && change.kind === kind)
         .map(({ name }) => name);
 
-    expect(SCHEMA_MIGRATIONS.at(-1)).toBe(migration);
+    expect(SCHEMA_MIGRATIONS[1]).toBe(migration);
     expect(migration.changes.every(({ change }) => change === 'adds')).toBe(
       true,
     );
@@ -293,7 +293,37 @@ describe('SCHEMA_MIGRATIONS', () => {
     expect(loaded.body).toContain(`SET LOCAL lock_timeout = '5s';`);
   });
 
-  it('su vuelta atras borra las dos tablas, la que cuelga primero', () => {
+  it('20261228_device_alias: agrega solo la columna, sin NOT NULL ni valor por defecto; su vuelta atras solo la quita', () => {
+    const migration = SCHEMA_MIGRATIONS.at(-1)!;
+    const [loaded] = loadMigrations(REPO_ROOT, [migration]);
+    const statements = (body: string) =>
+      body
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith('--'));
+
+    expect(migration.name).toBe('20261228_device_alias');
+    expect(migration.changes).toEqual([
+      { kind: 'column', table: 'devices', name: 'alias', change: 'adds' },
+    ]);
+    expect(statements(loaded.body)).toEqual([
+      `SET LOCAL lock_timeout = '5s';`,
+      'ALTER TABLE "devices" ADD "alias" text;',
+    ]);
+    expect(
+      statements(
+        migrationBody(
+          file('migrations/20261228_device_alias.down.sql'),
+          'down',
+        ),
+      ),
+    ).toEqual([
+      `SET LOCAL lock_timeout = '5s';`,
+      'ALTER TABLE "devices" DROP COLUMN "alias";',
+    ]);
+  });
+
+  it('20261223, vuelta atras: borra las dos tablas, la que cuelga primero', () => {
     const down = migrationBody(
       file('migrations/20261223_device_application_inventory.down.sql'),
       'down',

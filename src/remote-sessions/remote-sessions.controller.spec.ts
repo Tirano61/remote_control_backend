@@ -36,6 +36,7 @@ const device: Device = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   publicId: '384-729-142',
   name: 'Tablet Tolva 01',
+  alias: null,
   manufacturer: 'Samsung',
   model: 'SM-X210',
   androidVersion: '14',

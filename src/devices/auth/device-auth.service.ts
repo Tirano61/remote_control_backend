@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { IsNull, Repository } from 'typeorm';
+import { deviceNameForTablet } from '../device-name-for-tablet';
 import { DeviceCredential } from '../entities/device-credential.entity';
 import { Device } from '../entities/device.entity';
 import { DeviceCredentialRejectedException } from './device-credential-rejected.exception';
@@ -17,7 +18,9 @@ import {
 export interface DeviceIdentityResponse {
   id: string;
   publicId: string;
-  name: string | null;
+  /** Nunca `null` ni vacio: ver `deviceNameForTablet`. */
+  name: string;
+  alias: string | null;
   isActive: boolean;
 }
 
@@ -248,7 +251,8 @@ export class DeviceAuthService {
     return {
       id: device.id,
       publicId: device.publicId,
-      name: device.name,
+      name: deviceNameForTablet(device),
+      alias: device.alias,
       isActive: device.isActive,
     };
   }

@@ -1,4 +1,5 @@
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsDeviceAlias } from '../alias/device-alias.rules';
 
 /**
  * Datos que el cliente puede enviar al registrar un dispositivo.
@@ -12,6 +13,11 @@ export class CreateDeviceDto {
   @MinLength(1)
   @MaxLength(100)
   name?: string;
+
+  /** Mismas reglas que en la tablet. `null` o vacio: sin alias. */
+  @IsOptional()
+  @IsDeviceAlias()
+  alias?: string | null;
 
   @IsOptional()
   @IsString()
