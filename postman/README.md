@@ -159,6 +159,7 @@ The token lasts 2 hours. When it expires, run *Login user* again or
 07 - Device diagnostics
 08 - Device applications
 09 - Health
+10 - Device alias
 ```
 
 Folder 07 is optional and not part of the end-to-end flow below: once *Device
@@ -181,6 +182,10 @@ request sets an environment variable.
 
 Folder 09 needs no token. It says whether the backend is up and whether it can
 serve requests. *Ready* answers `404` through the production proxy.
+
+Folder 10 is optional too, and needs `{{deviceToken}}`. *Set device alias* and *Remove
+device alias* (`PUT /device/alias`) change the alias of the tablet itself; *Get device*
+shows it, and *Update device* changes it as an admin.
 
 ---
 

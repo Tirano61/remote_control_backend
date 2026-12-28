@@ -739,8 +739,8 @@ A user with only `user` or `sales` cannot open this namespace.
 
 ## Scope of this namespace
 
-`/technicians` carries WebRTC signaling and five server notifications,
-`device:presence-updated`, `support-request:queue-updated`,
+`/technicians` carries WebRTC signaling and six server notifications,
+`device:presence-updated`, `device:updated`, `support-request:queue-updated`,
 `support-request:updated`, `remote-session:active` and `remote-session:closed`.
 It keeps no presence registry of technicians and persists nothing.
 
@@ -778,6 +778,7 @@ membership is a consequence of authenticating.
 go and read it*:
 
 ```text
+device:updated                 ->  GET /devices, GET /support-requests
 device:presence-updated        ->  GET /devices
                                    GET /support-requests
 support-request:queue-updated  ->  GET /support-requests
@@ -1174,6 +1175,54 @@ still reflects it. A console that was disconnected re-reads `GET /devices` and
 Presence is held in memory by a single backend instance (see
 [Presence](#presence)); with more than one instance, this event would only
 reflect the sockets of the instance that emits it.
+
+### device:updated
+
+```text
+Direction     server -> technicians/admins
+Namespace     /technicians
+Scope         stored data of one device
+Sent by       backend, after one of these commits, and only if a value changed:
+                PUT /device/alias    (device)  its alias
+                PATCH /devices/:id   (admin)   name, alias, manufacturer, model,
+                                               androidVersion, appVersion or
+                                               isActive
+Received by   every authenticated socket of /technicians (roles admin, tecnico)
+ACK           none
+```
+
+Payload:
+
+```json
+{ "deviceId": "550e8400-e29b-41d4-a716-446655440000" }
+```
+
+A cache-invalidation trigger only, like `device:presence-updated`: *the data of this
+device changed, read it again*. It says neither what changed nor the new value.
+
+```text
+device:updated  ->  GET /devices             (or GET /devices/:id)
+                    GET /support-requests
+                    GET /remote-sessions/current, only to repaint the device of the
+                                              assistance on screen
+```
+
+* It never affects an assistance. A client must **not** close, restart or re-join
+  anything on receipt: the session, its rooms and the WebRTC connection are the same.
+  Repaint the texts and nothing else.
+* It is emitted after the commit, so a `GET` issued on receipt already has the new value.
+* A user with only `user` or `sales`, an unauthenticated socket and a device never
+  receive it. The tablet is **not** told that an admin changed its alias: it reads
+  `GET /device-auth/check-status`.
+* Not emitted when: the request changed nothing or was rejected; a device is created or
+  deleted; its tablet is re-enrolled (even if it refreshed `model` or `appVersion`), or
+  reports diagnostics or applications.
+* Disabling a connected device emits this event **and** the usual ones of a revocation
+  (`remote-session:closed`, `device:presence-updated`), those first.
+* Delivery is best-effort and nothing is replayed. If it fails, the change stands. A
+  console that was disconnected re-reads on reconnecting, as it already does.
+* A console that does not know this event ignores it and shows the new value on its next
+  read: loading, a manual refresh, or any event that makes it re-read.
 
 ### support-request:updated
 
@@ -2086,7 +2135,8 @@ device:<deviceId>                 internal. Namespace /devices only.
                                   validated. It is how the backend addresses
                                   every technician and admin at once
                                   (support-request:queue-updated,
-                                  device:presence-updated). It is not
+                                  device:presence-updated,
+                                  device:updated). It is not
                                   related to the per-technician rooms nor to
                                   any remote-session room. Its name is not part
                                   of this contract and may change.
@@ -2105,7 +2155,7 @@ Points that matter for the Flutter clients:
   is no event to join or leave a room directly. Room membership is a consequence
   of authenticating and of `remote-session:join`;
 * the handshake rooms carry domain notifications, the session room carries
-  signaling. That is why `device:presence-updated`,
+  signaling. That is why `device:presence-updated`, `device:updated`,
   `support-request:queue-updated`, `support-request:updated`,
   `remote-session:active` and `remote-session:closed` arrive without having
   joined anything, while a `webrtc:*` message does not;
