@@ -29,12 +29,13 @@ import { SchemaMigration } from '../src/database/schema-migrations/schema-migrat
  * `npm run db:migrate:production` contra PostgreSQL real.
  *
  * Cada caso crea su propia base, propiedad de un rol SIN superusuario (como el
- * dueno de la base en Neon). "Antes" es el esquema de las entidades con
- * `migrations/20261222_admin_deletion.down.sql` aplicado: el de produccion antes
- * de la eliminacion administrativa (lo comprueba
- * test/admin-deletion-migration.db-spec.ts). Las URL llevan una contrasena que
- * nunca puede aparecer en la salida. Solo corre contra un PostgreSQL local:
- * nunca Neon.
+ * dueno de la base en Neon). "Antes" es el esquema de las entidades con los
+ * `down` de las migraciones aplicados, de la ultima a la primera: el de
+ * produccion antes de la eliminacion administrativa (lo comprueban
+ * test/admin-deletion-migration.db-spec.ts y
+ * test/device-application-inventory-migration.db-spec.ts). Las URL llevan una
+ * contrasena que nunca puede aparecer en la salida. Solo corre contra un
+ * PostgreSQL local: nunca Neon.
  */
 const ADMIN_URL = process.env.DATABASE_URL?.trim() ?? '';
 const REPO_ROOT = join(__dirname, '..');
@@ -43,11 +44,22 @@ const OTHER = 'rc_migrations_other';
 /** Un rol que no existe: el servidor lo nombra en su error. */
 const GHOST = 'rc_migrations_ghost';
 const PASSWORD = 'Db-Spec-Migr-9vKx';
-const DOWN = readFileSync(
-  join(REPO_ROOT, 'migrations', '20261222_admin_deletion.down.sql'),
-  'utf8',
-);
-const [ADMIN_DELETION] = loadMigrations(REPO_ROOT);
+const down = (name: string) =>
+  readFileSync(join(REPO_ROOT, 'migrations', `${name}.down.sql`), 'utf8');
+const ADMIN_DELETION_DOWN = down('20261222_admin_deletion');
+const INVENTORY_DOWN = down('20261223_device_application_inventory');
+const [ADMIN_DELETION, INVENTORY] = loadMigrations(REPO_ROOT);
+const INVENTORY_TABLES = [
+  'device_application_inventories',
+  'device_applications',
+];
+
+/**
+ * Que migraciones tiene aplicadas una base recien creada: ninguna (produccion
+ * antes de la eliminacion administrativa), solo la primera, o todas (el esquema
+ * de las entidades).
+ */
+type Stage = 'none' | 'admin-deletion' | 'all';
 
 /** Lo que no son lecturas ni control de la transaccion. */
 const writesOf = (statements: readonly string[]) =>
@@ -115,12 +127,13 @@ describe('migraciones de produccion contra PostgreSQL', () => {
   };
 
   /**
-   * Una base nueva de su dueno: el esquema de las entidades y, con `before`,
-   * vuelto al de antes de la migracion, con filas de uso real.
+   * Una base nueva de su dueno: el esquema de las entidades y, salvo con
+   * `stage: 'all'`, vuelto al de antes de las migraciones que faltan, con filas
+   * de uso real.
    */
   const createDatabase = async (
     label: string,
-    { before = true } = {},
+    { stage = 'none' }: { stage?: Stage } = {},
   ): Promise<string> => {
     const name = `rc_mg_${label}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
 
@@ -137,11 +150,12 @@ describe('migraciones de produccion contra PostgreSQL', () => {
     await dataSource.initialize();
     await dataSource.destroy();
 
-    if (before)
+    if (stage !== 'all')
       await onDatabase(
         name,
         async (client) => {
-          await client.query(DOWN);
+          await client.query(INVENTORY_DOWN);
+          if (stage === 'none') await client.query(ADMIN_DELETION_DOWN);
           await client.query(`
             INSERT INTO "users" ("email", "password", "fullName", "roles")
             VALUES ('admin@example.net', 'x', 'Admin', '{admin}'),
@@ -203,6 +217,17 @@ describe('migraciones de produccion contra PostgreSQL', () => {
             `SELECT 1 FROM pg_indexes WHERE indexname = 'IDX_users_email_live'`,
           )
         ).rowCount === 1,
+      inventory: (
+        await client.query<{ t: string }>(
+          // Sin los NOT NULL, que PostgreSQL 18 tambien guarda en pg_constraint.
+          `SELECT c.relname || ' ' || (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('p', 'f', 'c', 'u')) AS t
+             FROM pg_class c
+            WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+              AND c.relname = ANY($1::text[])
+            ORDER BY 1`,
+          [INVENTORY_TABLES],
+        )
+      ).rows.map(({ t }) => t),
     }));
 
   const BEFORE = {
@@ -213,6 +238,7 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       'UQ_97672ac88f789774dd47f7c8be3',
     ],
     liveEmailIndex: false,
+    inventory: [],
   };
   const AFTER = {
     columns: ['devices.deletedAt', 'users.deletedAt'],
@@ -223,7 +249,11 @@ describe('migraciones de produccion contra PostgreSQL', () => {
       'UQ_6a1bf1137de567ba267cf34861e',
     ],
     liveEmailIndex: true,
+    // Tabla y cuantas restricciones tiene: PK + FK, y PK + CHECK + FK.
+    inventory: ['device_application_inventories 2', 'device_applications 3'],
   };
+  /** Produccion con la eliminacion administrativa ya aplicada. */
+  const ADMIN_DELETION_ONLY = { ...AFTER, inventory: [] };
 
   let runs = 0;
 
@@ -355,11 +385,22 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(result.code).toBe(EXIT_OK);
     expect(result.output).toMatch(/20261222_admin_deletion\s+pending/);
+    expect(result.output).toMatch(
+      /20261223_device_application_inventory\s+pending/,
+    );
     expect(result.output).toContain(ADMIN_DELETION.sha256);
+    expect(result.output).toContain(INVENTORY.sha256);
     expect(result.output).toContain(
       'ALTER TABLE "users" DROP CONSTRAINT "UQ_97672ac88f789774dd47f7c8be3";',
     );
+    expect(result.output).toContain('CREATE TABLE "device_applications" (');
+    expect(result.output).toMatch(
+      /2 migration\(s\) to apply, in this order, each in its own transaction/,
+    );
     expect(result.output).toMatch(/users \(owned by this role\)/);
+    expect(result.output).toMatch(
+      /device_applications \(not created yet: a migration creates it\)/,
+    );
     // Con --env-file, el comando impreso lo repite: --execute usa los mismos ficheros.
     expect(result.output).toMatch(
       /--execute --confirm \S+ --env-file ".+" --dev-env-file ".+"/,
@@ -378,9 +419,10 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(result.code).toBe(EXIT_VERIFICATION_FAILED);
     expect(result.output).toMatch(
-      /Migrations:\s+20261222_admin_deletion pending/,
+      /Migrations:\s+20261222_admin_deletion pending, 20261223_device_application_inventory pending/,
     );
-    expect(result.output).toMatch(/Pending \(TypeORM\):\s+6 statement\(s\)/);
+    // 6 de la eliminacion administrativa; 2 tablas y 2 claves foraneas.
+    expect(result.output).toMatch(/Pending \(TypeORM\):\s+10 statement\(s\)/);
     expect(result.output).toMatch(/not every migration is applied/);
     // Las filas no son un problema del esquema.
     expect(result.output).not.toMatch(/PROBLEM: Table \w+ has \d+ row/);
@@ -398,12 +440,19 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(result.code).toBe(EXIT_OK);
     expect(result.output).toMatch(/Committed: 20261222_admin_deletion\./);
+    expect(result.output).toMatch(
+      /Committed: 20261223_device_application_inventory\./,
+    );
     expect(result.output).toMatch(/Pending \(TypeORM\):\s+0 statement\(s\)/);
     expect(result.output).toMatch(
       /Result: every migration is applied and the schema is the one of this code/,
     );
-    // Lo unico que no es una lectura: el cuerpo revisado, una vez, tal cual.
-    expect(writesOf(result.statements)).toEqual([ADMIN_DELETION.body]);
+    // Lo unico que no es una lectura: los cuerpos revisados, una vez cada uno,
+    // tal cual y en orden.
+    expect(writesOf(result.statements)).toEqual([
+      ADMIN_DELETION.body,
+      INVENTORY.body,
+    ]);
     expect(result.statements).toContain(
       'SELECT pg_try_advisory_xact_lock($1, $2) AS "locked"',
     );
@@ -415,6 +464,10 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(again.code).toBe(EXIT_OK);
     expect(again.output).toMatch(/20261222_admin_deletion\s+applied/);
+    expect(again.output).toMatch(
+      /20261223_device_application_inventory\s+applied/,
+    );
+    expect(again.output).toMatch(/device_applications \(owned by this role\)/);
     expect(again.output).toMatch(/Nothing to apply/);
     expect(again.output).not.toMatch(/--execute --confirm/);
 
@@ -422,6 +475,9 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(verify.code).toBe(EXIT_OK);
     expect(verify.output).toMatch(/Rows:\s+users 2, devices 2/);
+    expect(verify.output).toMatch(
+      /device_application_inventories 0, device_applications 0/,
+    );
 
     const stale = await run(['--execute', '--confirm', token], urlOf(database));
 
@@ -548,13 +604,114 @@ describe('migraciones de produccion contra PostgreSQL', () => {
   });
 
   it('una base creada ya con el esquema de las entidades: aplicada, nada que hacer, --verify en 0', async () => {
-    const database = await createDatabase('fresh', { before: false });
+    const database = await createDatabase('fresh', { stage: 'all' });
     const checked = await run(['--check'], urlOf(database));
 
     expect(checked.code).toBe(EXIT_OK);
     expect(checked.output).toMatch(/20261222_admin_deletion\s+applied/);
+    expect(checked.output).toMatch(
+      /20261223_device_application_inventory\s+applied/,
+    );
     expect(checked.output).toMatch(/Nothing to apply/);
     expect((await run(['--verify'], urlOf(database))).code).toBe(EXIT_OK);
+  });
+
+  describe('20261223_device_application_inventory, con la eliminacion administrativa ya aplicada', () => {
+    it('--check muestra solo la del inventario; --execute la aplica sola y las filas siguen iguales', async () => {
+      const database = await createDatabase('inventory', {
+        stage: 'admin-deletion',
+      });
+      const data = await dataOf(database);
+
+      expect(await objectsOf(database)).toEqual(ADMIN_DELETION_ONLY);
+
+      const checked = await run(['--check'], urlOf(database));
+
+      expect(checked.code).toBe(EXIT_OK);
+      expect(checked.output).toMatch(/20261222_admin_deletion\s+applied/);
+      expect(checked.output).toMatch(
+        /20261223_device_application_inventory\s+pending/,
+      );
+      expect(checked.output).toMatch(
+        /1 migration\(s\) to apply, in this order/,
+      );
+      expect(checked.output).not.toContain(ADMIN_DELETION.sha256);
+      expect(checked.output).toContain(INVENTORY.sha256);
+      expect(writesOf(checked.statements)).toEqual([]);
+
+      const result = await run(
+        ['--execute', '--confirm', tokenOf(checked.output)],
+        urlOf(database),
+      );
+
+      expect(result.code).toBe(EXIT_OK);
+      expect(writesOf(result.statements)).toEqual([INVENTORY.body]);
+      expect(result.output).toMatch(
+        /Committed: 20261223_device_application_inventory\./,
+      );
+      expect(result.output).toMatch(/Pending \(TypeORM\):\s+0 statement\(s\)/);
+      expect(await objectsOf(database)).toEqual(AFTER);
+      expect(await dataOf(database)).toEqual(data);
+    });
+
+    it('a medias (una de las tablas creada a mano): ni --check ni --execute la tocan', async () => {
+      const database = await createDatabase('inventory-partial', {
+        stage: 'admin-deletion',
+      });
+      const token = await check(database);
+
+      await onDatabase(database, (client) =>
+        client.query(
+          'CREATE TABLE "device_application_inventories" ("deviceId" uuid)',
+        ),
+      );
+
+      for (const argv of [['--check'], ['--execute', '--confirm', token]]) {
+        const result = await run(argv, urlOf(database));
+
+        expect(result.code).toBe(EXIT_REFUSED);
+        expect(result.output).toMatch(
+          /20261223_device_application_inventory\s+PARTIAL: neither before nor after/,
+        );
+        expect(result.output).toMatch(
+          /table device_application_inventories exists \(the migration creates it\)/,
+        );
+        expect(result.output).toMatch(
+          /column device_application_inventories\.deviceId exists \(the migration creates it\)/,
+        );
+        expect(result.output).toMatch(
+          /table device_applications does not exist \(the migration creates it\)/,
+        );
+        expect(writesOf(result.statements)).toEqual([]);
+      }
+
+      expect((await objectsOf(database)).inventory).toEqual([
+        'device_application_inventories 0',
+      ]);
+    });
+
+    it('un rol duenyo de las tablas pero sin permiso para crear en el esquema: se detiene antes de aplicar', async () => {
+      const database = await createDatabase('inventory-no-create', {
+        stage: 'admin-deletion',
+      });
+
+      // Las tablas siguen siendo del rol; el esquema deja de serlo.
+      await onDatabase(database, async (client) => {
+        await client.query('ALTER SCHEMA public OWNER TO CURRENT_USER');
+        await client.query(
+          `REVOKE CREATE ON SCHEMA public FROM PUBLIC, ${OWNER}`,
+        );
+      });
+
+      const result = await run(['--check'], urlOf(database));
+
+      expect(result.code).toBe(EXIT_REFUSED);
+      expect(result.output).toMatch(
+        /cannot create tables in schema public, and a pending migration creates device_application_inventories, device_applications/,
+      );
+      expect(result.output).not.toMatch(/--execute --confirm/);
+      expect(await objectsOf(database)).toEqual(ADMIN_DELETION_ONLY);
+    });
   });
 
   describe('un fichero que no deja lo que declara, o que falla a mitad', () => {
@@ -689,6 +846,9 @@ describe('migraciones de produccion contra PostgreSQL', () => {
 
     expect(checked.status).toBe(EXIT_OK);
     expect(checked.stdout).toMatch(/20261222_admin_deletion\s+pending/);
+    expect(checked.stdout).toMatch(
+      /20261223_device_application_inventory\s+pending/,
+    );
 
     const ambient = spawn({ ...clean, DATABASE_URL: ADMIN_URL });
 

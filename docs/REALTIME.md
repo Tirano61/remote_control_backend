@@ -1130,6 +1130,11 @@ console is showing (or both); the `deviceId` tells it which rows are affected.
   reads `diagnostics` from `GET /devices` / `GET /devices/:id` (on load, on this
   event, or on a manual refresh). See "Device diagnostics" in
   [ENDPOINTS.md](ENDPOINTS.md#device-diagnostics).
+* Nor an application inventory event. A device reporting its installed
+  applications (`PUT /device/applications`) emits **nothing** on any namespace,
+  and no event carries an inventory; the console reads it with
+  `GET /devices/:id/applications` when it shows the device, or on a manual
+  refresh. See [ENDPOINTS.md](ENDPOINTS.md#get-devicesidapplications).
 
 Emitted only on an **effective** transition, once per transition:
 

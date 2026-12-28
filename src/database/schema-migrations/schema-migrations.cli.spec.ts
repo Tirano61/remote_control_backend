@@ -18,6 +18,7 @@ import {
 } from '../schema-bootstrap/schema-bootstrap.target';
 import {
   classifyMigration,
+  createdTables,
   fileOptions,
   LoadedMigration,
   loadMigrations,
@@ -236,6 +237,79 @@ describe('SCHEMA_MIGRATIONS', () => {
     ]);
   });
 
+  it('una tabla declarada como `table` lleva su propio nombre en `name`', () => {
+    for (const { changes } of SCHEMA_MIGRATIONS)
+      for (const change of changes.filter(({ kind }) => kind === 'table'))
+        expect(change.name).toBe(change.table);
+  });
+
+  it('20261223_device_application_inventory: crea dos tablas, con sus columnas y restricciones, y no toca nada existente', () => {
+    const migration = SCHEMA_MIGRATIONS.find(
+      ({ name }) => name === '20261223_device_application_inventory',
+    )!;
+    const [loaded] = loadMigrations(REPO_ROOT, [migration]);
+    const of = (table: string, kind: string) =>
+      migration.changes
+        .filter((change) => change.table === table && change.kind === kind)
+        .map(({ name }) => name);
+
+    expect(SCHEMA_MIGRATIONS.at(-1)).toBe(migration);
+    expect(migration.changes.every(({ change }) => change === 'adds')).toBe(
+      true,
+    );
+    expect([...createdTables([loaded])].sort()).toEqual([
+      'device_application_inventories',
+      'device_applications',
+    ]);
+    expect(of('device_application_inventories', 'column')).toEqual([
+      'deviceId',
+      'reportedAt',
+    ]);
+    expect(of('device_application_inventories', 'constraint')).toEqual([
+      'PK_device_application_inventories',
+      'FK_device_application_inventories_device',
+    ]);
+    expect(of('device_applications', 'column')).toEqual([
+      'deviceId',
+      'packageId',
+      'installed',
+      'versionName',
+      'versionCode',
+    ]);
+    expect(of('device_applications', 'constraint')).toEqual([
+      'PK_device_applications',
+      'CHK_device_applications_version_when_installed',
+      'FK_device_applications_inventory',
+    ]);
+    // Solo crea: ni ALTER de una tabla existente salvo para agregar sus claves
+    // foraneas a las tablas nuevas, ni DROP.
+    expect(loaded.body).not.toMatch(/\bDROP\b/i);
+    expect(
+      loaded.body.match(/ALTER TABLE "([^"]+)"/g)?.map((alter) => alter),
+    ).toEqual([
+      'ALTER TABLE "device_application_inventories"',
+      'ALTER TABLE "device_applications"',
+    ]);
+    expect(loaded.body).toContain(`SET LOCAL lock_timeout = '5s';`);
+  });
+
+  it('su vuelta atras borra las dos tablas, la que cuelga primero', () => {
+    const down = migrationBody(
+      file('migrations/20261223_device_application_inventory.down.sql'),
+      'down',
+    );
+
+    expect(
+      down
+        .split('\n')
+        .filter((line) => /^\s*DROP/.test(line))
+        .map((line) => line.trim()),
+    ).toEqual([
+      'DROP TABLE "device_applications";',
+      'DROP TABLE "device_application_inventories";',
+    ]);
+  });
+
   it('un fichero que falta lo dice antes de conectar', () => {
     const missing: SchemaMigration = {
       name: '29990101_missing',
@@ -381,10 +455,8 @@ describe('runSchemaMigrations, antes de conectar', () => {
 
   it('las dos URL a la misma base: se detiene sin conectar, y no imprime la contrasena', async () => {
     mkdirSync(join(dir, 'migrations'));
-    writeFileSync(
-      join(dir, 'migrations', '20261222_admin_deletion.up.sql'),
-      file('migrations/20261222_admin_deletion.up.sql'),
-    );
+    for (const { file: path } of SCHEMA_MIGRATIONS)
+      writeFileSync(join(dir, path), file(path));
     writeFileSync(join(dir, '.env.production'), `DATABASE_URL=${PRODUCTION}\n`);
     writeFileSync(
       join(dir, '.env'),

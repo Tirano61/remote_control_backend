@@ -1,5 +1,7 @@
 import { getMetadataArgsStorage } from 'typeorm';
 import { User } from '../../auth/entities/user.entity';
+import { DeviceApplicationInventory } from '../../devices/entities/device-application-inventory.entity';
+import { DeviceApplication } from '../../devices/entities/device-application.entity';
 import { DeviceCredential } from '../../devices/entities/device-credential.entity';
 import { DeviceEnrollment } from '../../devices/entities/device-enrollment.entity';
 import { Device } from '../../devices/entities/device.entity';
@@ -23,6 +25,8 @@ export const SCHEMA_BOOTSTRAP_ENTITIES: readonly EntityClass[] = [
   DeviceEnrollment,
   SupportRequest,
   RemoteSession,
+  DeviceApplicationInventory,
+  DeviceApplication,
 ];
 
 /**

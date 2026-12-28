@@ -157,7 +157,8 @@ The token lasts 2 hours. When it expires, run *Login user* again or
 05 - Support requests - Technician
 06 - Remote sessions
 07 - Device diagnostics
-08 - Health
+08 - Device applications
+09 - Health
 ```
 
 Folder 07 is optional and not part of the end-to-end flow below: once *Device
@@ -167,7 +168,18 @@ diagnostics (`POST /device/diagnostics`) and *Get device* shows them in its
 publications in a burst the backend answers `429` with
 `code: DEVICE_DIAGNOSTICS_RATE_LIMITED` (then one every 6 s).
 
-Folder 08 needs no token. It says whether the backend is up and whether it can
+Folder 08 is optional too. Once *Device login* stored `{{deviceToken}}`, *Report
+applications* sends the Balanzas Hook applications the tablet found installed
+(`PUT /device/applications`), and *Get device applications* (with `{{userToken}}`, of an
+`admin` or a `tecnico`) shows the device's inventory by commercial name
+(`GET /devices/:id/applications`): `NEVER_REPORTED` before the first report, then
+`INSTALLED`, `NOT_DETECTED` or `UNKNOWN` for each application of the backend's catalog.
+Only packages of that private catalog are accepted: another one answers `400` with
+`code: DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` and nothing is stored. After 10 reports in a
+burst the backend answers `429` with `code: DEVICE_APPLICATIONS_RATE_LIMITED`. Neither
+request sets an environment variable.
+
+Folder 09 needs no token. It says whether the backend is up and whether it can
 serve requests. *Ready* answers `404` through the production proxy.
 
 ---

@@ -269,6 +269,11 @@ export const loadMigrations = (
 const CATALOG_SQL = `
 SELECT w.ord::int AS "ord",
        CASE w.kind
+         WHEN 'table' THEN EXISTS (
+           SELECT 1
+             FROM pg_catalog.pg_class c
+            WHERE c.relnamespace = to_regnamespace(current_schema())
+              AND c.relname = w.tbl AND c.relkind IN ('r', 'p'))
          WHEN 'column' THEN EXISTS (
            SELECT 1
              FROM pg_catalog.pg_attribute a
@@ -340,7 +345,7 @@ export const classifyMigration = (
 };
 
 const describeChange = ({ change, present }: ObservedChange): string =>
-  `${change.kind} ${change.table}.${change.name} ${present ? 'exists' : 'does not exist'} (the migration ${change.change === 'adds' ? 'creates' : 'removes'} it)`;
+  `${change.kind} ${change.kind === 'table' ? change.table : `${change.table}.${change.name}`} ${present ? 'exists' : 'does not exist'} (the migration ${change.change === 'adds' ? 'creates' : 'removes'} it)`;
 
 type Query = <T>(sql: string, parameters?: unknown[]) => Promise<T[]>;
 
@@ -396,6 +401,21 @@ const touchedTables = (loaded: readonly LoadedMigration[]): string[] =>
       ),
     ),
   ].sort();
+
+/**
+ * Las tablas que CREAN estas migraciones. Mientras estan pendientes no existen
+ * ni tienen dueno: en lugar de serlo, el rol necesita crear en el esquema.
+ */
+export const createdTables = (
+  loaded: readonly LoadedMigration[],
+): Set<string> =>
+  new Set(
+    loaded.flatMap(({ migration }) =>
+      migration.changes
+        .filter(({ kind, change }) => kind === 'table' && change === 'adds')
+        .map(({ table }) => table),
+    ),
+  );
 
 /** Identidad y estado en una transaccion READ ONLY. */
 const inspect = async (
@@ -568,15 +588,23 @@ export const schemaProblems = (report: VerificationReport): string[] => {
   return report.problems.filter((problem) => !data.has(problem));
 };
 
-const describeStatuses = (statuses: readonly MigrationStatus[]): string[] => [
-  'Migrations (from the catalog):',
-  ...statuses.flatMap(({ loaded, state, observed }) => [
-    `  ${loaded.migration.name.padEnd(34)} ${state === 'partial' ? 'PARTIAL: neither before nor after' : state}`,
-    ...(state === 'partial'
-      ? observed.map((item) => `    ${describeChange(item)}`)
-      : []),
-  ]),
-];
+const describeStatuses = (statuses: readonly MigrationStatus[]): string[] => {
+  // Columna alineada aunque un nombre sea largo.
+  const width = Math.max(
+    34,
+    ...statuses.map(({ loaded }) => loaded.migration.name.length + 1),
+  );
+
+  return [
+    'Migrations (from the catalog):',
+    ...statuses.flatMap(({ loaded, state, observed }) => [
+      `  ${loaded.migration.name.padEnd(width)} ${state === 'partial' ? 'PARTIAL: neither before nor after' : state}`,
+      ...(state === 'partial'
+        ? observed.map((item) => `    ${describeChange(item)}`)
+        : []),
+    ]),
+  ];
+};
 
 const describeVerification = (
   report: VerificationReport,
@@ -807,8 +835,10 @@ export const runSchemaMigrations = async (
         'The search_path of this connection resolves to no schema.',
       );
 
+    const creatable = createdTables(loaded);
+
     print(
-      `  Tables touched:    ${tables.map(({ table, exists, owned }) => `${table} ${!exists ? 'DOES NOT EXIST' : owned ? '(owned by this role)' : '(NOT owned by this role)'}`).join(', ')}`,
+      `  Tables touched:    ${tables.map(({ table, exists, owned }) => `${table} ${!exists ? (creatable.has(table) ? '(not created yet: a migration creates it)' : 'DOES NOT EXIST') : owned ? '(owned by this role)' : '(NOT owned by this role)'}`).join(', ')}`,
     );
     print(
       `  Other sessions:    ${lockers} with a lock on them now${lockers > 0 ? ' (normal with the backend running; a migration waits for them at most its lock_timeout)' : ''}`,
@@ -867,14 +897,23 @@ export const runSchemaMigrations = async (
       );
 
     const pendingTables = touchedTables(pending);
+    // Las que crea una migracion pendiente no existen todavia: no tienen dueno.
+    const created = createdTables(pending);
     const unusable = tables.filter(
       ({ table, exists, owned }) =>
-        pendingTables.includes(table) && (!exists || !owned),
+        pendingTables.includes(table) &&
+        !created.has(table) &&
+        (!exists || !owned),
     );
 
     if (unusable.length > 0)
       throw new SchemaBootstrapError(
         `The role of the production file does not own ${unusable.map(({ table }) => table).join(', ')}: only the owner can change a table. Use the URL of the owner (in Neon, <database>_owner). Nothing was changed.`,
+      );
+
+    if (created.size > 0 && !identity.canCreate)
+      throw new SchemaBootstrapError(
+        `The role of the production file cannot create tables in schema ${identity.schema}, and a pending migration creates ${[...created].sort().join(', ')}. Use the URL of the owner of the database (in Neon, <database>_owner). Nothing was changed.`,
       );
 
     const token = migrationToken(target, identity, pending);

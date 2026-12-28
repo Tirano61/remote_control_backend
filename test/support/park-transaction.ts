@@ -25,7 +25,8 @@ export const parkTransactions = async (
     | 'device_credentials'
     | 'device_enrollments'
     | 'users'
-    | 'remote_sessions',
+    | 'remote_sessions'
+    | 'device_application_inventories',
   column: string,
 ): Promise<ParkedTransactions> => {
   const key = randomInt(1, 2 ** 31 - 1);
