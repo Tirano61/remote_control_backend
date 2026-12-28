@@ -16,6 +16,7 @@ import {
   DEVICE_TOKEN_TYPE,
   DeviceJwtPayload,
 } from '../auth/interfaces/device-jwt-payload.interface';
+import { DeviceUpdatesNotifier } from '../device-updates.notifier';
 import { DevicesService } from '../devices.service';
 import { RemoteSession } from '../../remote-sessions/entities/remote-session.entity';
 import { SignalingRealtimeService } from '../../signaling/realtime/signaling-realtime.service';
@@ -168,6 +169,7 @@ describe('DevicesGateway (Socket.IO)', () => {
         DeviceAuthService,
         DeviceCredentialsService,
         DevicesService,
+        DeviceUpdatesNotifier,
         // Solo lo usa la eliminacion, que no se ejercita aqui.
         { provide: SupportRequestsService, useValue: {} },
         // El gateway es ademas el extremo "dispositivo" del signaling. Estas
@@ -260,6 +262,7 @@ describe('DevicesGateway (Socket.IO)', () => {
       id: DEVICE_ID,
       publicId: PUBLIC_ID,
       name: 'Tablet Tolva 01',
+      alias: null,
       manufacturer: null,
       model: null,
       androidVersion: null,

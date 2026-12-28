@@ -6,20 +6,25 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  Brackets,
   DataSource,
   EntityManager,
   IsNull,
   QueryFailedError,
   Repository,
+  SelectQueryBuilder,
 } from 'typeorm';
 import { randomInt } from 'crypto';
 import { User } from '../auth/entities/user.entity';
+import { escapeLikePattern, folded } from '../common/sql-text-search';
+import { normalizeDeviceAlias } from './alias/device-alias.rules';
 import { DeviceCredentialsService } from './auth/device-credentials.service';
 import {
   DeviceActiveAssistanceException,
   DeviceNotFoundException,
   DeviceRevocationIncompleteException,
 } from './device-administration.errors';
+import { DeviceUpdatesNotifier } from './device-updates.notifier';
 import { CreateDeviceDto } from './dto/create-device.dto';
 import { DeviceResponseDto } from './dto/device-response.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
@@ -79,6 +84,8 @@ export class DevicesService {
     private readonly supportRequestsService: SupportRequestsService,
 
     private readonly deviceCredentialsService: DeviceCredentialsService,
+
+    private readonly deviceUpdatesNotifier: DeviceUpdatesNotifier,
   ) {}
 
   async create(createDeviceDto: CreateDeviceDto): Promise<DeviceResponseDto> {
@@ -88,7 +95,7 @@ export class DevicesService {
       attempt++
     ) {
       const device = this.deviceRepository.create({
-        ...createDeviceDto,
+        ...this.withNormalizedAlias(createDeviceDto),
         publicId: this.generatePublicId(),
       });
 
@@ -109,14 +116,50 @@ export class DevicesService {
     );
   }
 
-  /** Los eliminados no salen: para la API administrativa ya no existen. */
-  async findAll(): Promise<DeviceResponseDto[]> {
-    const devices = await this.deviceRepository.find({
-      where: { deletedAt: IsNull() },
-      order: { createdAt: 'DESC' },
-    });
+  /**
+   * Los eliminados no salen: para la API administrativa ya no existen.
+   *
+   * `search`, si viene, es parte del nombre, del alias o del `publicId`.
+   */
+  async findAll(search?: string): Promise<DeviceResponseDto[]> {
+    const devices =
+      search === undefined
+        ? await this.deviceRepository.find({
+            where: { deletedAt: IsNull() },
+            order: { createdAt: 'DESC' },
+          })
+        : await this.searchQuery(search).getMany();
 
     return devices.map((device) => this.toResponse(device));
+  }
+
+  /**
+   * Sin distinguir mayusculas ni acentos, como `GET /auth/users`. El `publicId`
+   * se encuentra tambien sin sus guiones (`384729`), que es como se dicta; solo
+   * si lo buscado son unicamente digitos y separadores.
+   */
+  private searchQuery(search: string): SelectQueryBuilder<Device> {
+    const pattern = `'%' || ${folded('CAST(:search AS text)')} || '%'`;
+    const digits = search.replace(/[\s.-]/g, '');
+
+    return this.deviceRepository
+      .createQueryBuilder('device')
+      .where('device.deletedAt IS NULL')
+      .andWhere(
+        new Brackets((match) => {
+          for (const column of ['name', 'alias', 'publicId'])
+            match.orWhere(`${folded(`device."${column}"`)} LIKE ${pattern}`, {
+              search: escapeLikePattern(search),
+            });
+
+          if (/^\d+$/.test(digits))
+            match.orWhere(
+              `REPLACE(device."publicId", '-', '') LIKE '%' || CAST(:digits AS text) || '%'`,
+              { digits },
+            );
+        }),
+      )
+      .orderBy('device.createdAt', 'DESC');
   }
 
   async findOne(id: string): Promise<DeviceResponseDto> {
@@ -166,12 +209,17 @@ export class DevicesService {
    * invalidados al desactivarlo; se vuelve a comprobar al reactivarlo por si la
    * desactivacion se hizo por fuera del backend (SQL). La credencial vigente no
    * se revoca al desactivar: el mismo `deviceSecret` vuelve a servir.
+   *
+   * Si la edicion cambio algo, tras el commit se avisa `device:updated` a las
+   * consolas. No es una revocacion: editar el nombre o el alias no toca los
+   * sockets ni la asistencia en curso. El alias lo puede estar cambiando tambien
+   * la tablet: el lock de la fila los ordena y gana el ultimo confirmado.
    */
   async update(
     id: string,
     updateDeviceDto: UpdateDeviceDto,
   ): Promise<DeviceResponseDto> {
-    const { updated, closed } = await this.dataSource.transaction(
+    const { updated, closed, changed } = await this.dataSource.transaction(
       async (manager) => {
         // Serializa con `RemoteSessionsService.create` (FOR SHARE sobre esta
         // fila) y con el re-enrolamiento (este mismo lock).
@@ -183,17 +231,18 @@ export class DevicesService {
         // Eliminado = inexistente: un PATCH nunca lo devuelve a la vida.
         if (!device || device.deletedAt) throw new DeviceNotFoundException();
 
-        const wasActive = device.isActive;
+        const before = { ...device };
+        const changes = this.withNormalizedAlias(updateDeviceDto);
 
         // `merge` solo aplica los campos presentes en el DTO, igual que
         // `preload`.
-        manager.merge(Device, device, updateDeviceDto);
+        manager.merge(Device, device, changes);
 
         const saved = await this.save(manager, device);
 
         const now = new Date();
 
-        if (!saved.isActive || !wasActive)
+        if (!saved.isActive || !before.isActive)
           await revokePendingEnrollments(manager, id, now);
 
         const closedSessions = saved.isActive
@@ -204,7 +253,13 @@ export class DevicesService {
               now,
             );
 
-        return { updated: saved, closed: closedSessions };
+        return {
+          updated: saved,
+          closed: closedSessions,
+          changed: (Object.keys(changes) as (keyof UpdateDeviceDto)[]).some(
+            (field) => before[field] !== saved[field],
+          ),
+        };
       },
     );
 
@@ -216,6 +271,8 @@ export class DevicesService {
       this.remoteSessionsService.announceSystemClosures(closed);
       this.identityRevocationService.revoke(RevocableIdentityKind.DEVICE, id);
     }
+
+    if (changed) this.deviceUpdatesNotifier.notify(id);
 
     return this.toResponse(updated);
   }
@@ -379,6 +436,20 @@ export class DevicesService {
       this.devicePresenceService.isOnline(device.id),
       this.devicePresenceTimestampsService.timestampsOf(device),
     );
+  }
+
+  /**
+   * Los cambios con el alias como se guarda; ausente sigue ausente.
+   *
+   * Sin cuerpo, el DTO llega `undefined` (todos sus campos son opcionales): es
+   * como `{}`.
+   */
+  private withNormalizedAlias(
+    dto: CreateDeviceDto | UpdateDeviceDto | undefined,
+  ): UpdateDeviceDto {
+    return dto?.alias === undefined
+      ? { ...dto }
+      : { ...dto, alias: normalizeDeviceAlias(dto.alias) };
   }
 
   private async save(manager: EntityManager, device: Device): Promise<Device> {

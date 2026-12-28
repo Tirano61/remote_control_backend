@@ -41,6 +41,7 @@ import {
 } from '../auth/interfaces/device-jwt-payload.interface';
 import { DeviceEnrollmentService } from '../device-enrollment.service';
 import { DevicesController } from '../devices.controller';
+import { DeviceUpdatesNotifier } from '../device-updates.notifier';
 import { DevicesService } from '../devices.service';
 import { DeviceCredential } from '../entities/device-credential.entity';
 import { Device } from '../entities/device.entity';
@@ -102,6 +103,7 @@ const buildDevice = (id: string, publicId: string): Device => ({
   id,
   publicId,
   name: `Tablet ${publicId}`,
+  alias: null,
   manufacturer: 'Samsung',
   model: 'SM-X210',
   androidVersion: '14',
@@ -374,6 +376,7 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
         DeviceAuthService,
         DeviceCredentialsService,
         DevicesService,
+        DeviceUpdatesNotifier,
         DeviceEnrollmentService,
         SupportRequestsService,
         JwtStrategy,
@@ -856,6 +859,7 @@ describe('device:presence-updated de punta a punta (Socket.IO + REST)', () => {
             'id',
             'publicId',
             'name',
+            'alias',
             'manufacturer',
             'model',
             'androidVersion',

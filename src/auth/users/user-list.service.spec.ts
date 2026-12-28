@@ -1,4 +1,4 @@
-import { escapeLikePattern } from './user-list.service';
+import { escapeLikePattern } from '../../common/sql-text-search';
 
 /** Los filtros y la paginacion, en `test/user-administration.db-spec.ts`. */
 describe('escapeLikePattern', () => {

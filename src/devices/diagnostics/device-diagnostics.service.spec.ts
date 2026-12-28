@@ -50,6 +50,7 @@ const buildDevice = (overrides: Partial<Device> = {}): Device => ({
   id: randomUUID(),
   publicId: '384-729-142',
   name: 'Tablet Recepcion',
+  alias: null,
   manufacturer: 'Lenovo',
   model: 'TB-X505F',
   androidVersion: '10',

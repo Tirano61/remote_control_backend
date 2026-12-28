@@ -671,9 +671,17 @@
               ],
               "path": [
                 "devices"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "planta",
+                  "description": "Part of name, alias or publicId, 1-100 characters. Ignores case and accents.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "All devices, newest first. For admin and tecnico. Each row carries its realtime isOnline."
+            "description": "All devices, newest first. For admin and tecnico. Each row carries its realtime isOnline. The search filter is included disabled."
           },
           "response": []
         },
@@ -763,6 +771,10 @@
                   "  pm.test('The name was updated', function () {",
                   "    pm.expect(body.name).to.eql('Tablet Tolva 02');",
                   "  });",
+                  "",
+                  "  pm.test('The alias was updated', function () {",
+                  "    pm.expect(body.alias).to.eql('Balanza Planta Sur');",
+                  "  });",
                   "}"
                 ]
               }
@@ -792,10 +804,10 @@
                 "{{deviceId}}"
               ]
             },
-            "description": "Updates the administrative fields of a device. Requires an admin token: a\n`tecnico` gets 403. Only the properties present in\nthe body are applied. id, publicId, createdAt and updatedAt are rejected.\n\nThis body only renames the device on purpose. Sending \"isActive\": false revokes the\ndevice: its pending activation code is invalidated for good and its live remote\nsession closed with endedBy SYSTEM in the same transaction, every open Socket.IO connection of the device is force-closed and\nall its REST calls fail with 401, which would interrupt the end-to-end flow.",
+            "description": "Updates the administrative fields of a device. Requires an admin token: a\n`tecnico` gets 403. Only the properties present in\nthe body are applied. id, publicId, createdAt and updatedAt are rejected.\n\nalias is what the tablet also edits with Set device alias; null or blank removes\nit, and the last committed change stays.\n\nThis body only changes the name and the alias on purpose. Sending \"isActive\": false revokes the\ndevice: its pending activation code is invalidated for good and its live remote\nsession closed with endedBy SYSTEM in the same transaction, every open Socket.IO connection of the device is force-closed and\nall its REST calls fail with 401, which would interrupt the end-to-end flow.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Tablet Tolva 02\"\n}",
+              "raw": "{\n  \"name\": \"Tablet Tolva 02\",\n  \"alias\": \"Balanza Planta Sur\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2677,6 +2689,142 @@
               ]
             },
             "description": "PostgreSQL answers and has the columns this version uses. 503 when it cannot\nserve requests; the reason is only in the server log. The production proxy does\nnot publish this route."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "10 - Device alias",
+      "description": "The alias the person using the tablet gives it. Device JWT only.\n\nOptional, not part of the end-to-end flow. It needs deviceToken, from\nDevice login.",
+      "item": [
+        {
+          "name": "Set device alias",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  pm.test('The answer is the stored alias, trimmed', function () {",
+                  "    pm.expect(pm.response.json()).to.eql({ alias: 'Balanza Planta Norte' });",
+                  "  });",
+                  "}",
+                  "",
+                  "// Too many changes from this device: nothing was stored.",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('A 429 carries DEVICE_ALIAS_RATE_LIMITED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('DEVICE_ALIAS_RATE_LIMITED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{deviceToken}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/device/alias",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "alias"
+              ]
+            },
+            "description": "The tablet sets or changes its own alias. Device JWT only: a User JWT answers\n401. The device is the one of the token; the body accepts nothing but alias.\n\nUp to 60 characters after trimming, one line of printable text. Without alias\nin the body: 400. 429 code DEVICE_ALIAS_RATE_LIMITED after 10 changes in a\nburst (then one every 6 s). Technicians connected to /technicians receive\ndevice:updated. Get device shows it. See docs/ENDPOINTS.md.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"alias\": \" Balanza Planta Norte \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Remove device alias",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  pm.test('The answer is the stored alias, trimmed', function () {",
+                  "    pm.expect(pm.response.json()).to.eql({ alias: null });",
+                  "  });",
+                  "}",
+                  "",
+                  "// Too many changes from this device: nothing was stored.",
+                  "if (pm.response.code === 429) {",
+                  "  pm.test('A 429 carries DEVICE_ALIAS_RATE_LIMITED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('DEVICE_ALIAS_RATE_LIMITED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{deviceToken}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/device/alias",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "alias"
+              ]
+            },
+            "description": "Leaves the device without alias. An empty string, or only spaces, does the same.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"alias\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
           "response": []
         }

@@ -300,6 +300,7 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
               id: device.id,
               publicId: device.publicId,
               name: 'Tablet historial',
+              alias: null,
             },
             technician: {
               id: technician.user.id,
@@ -942,6 +943,7 @@ describe('GET /remote-sessions/history (PostgreSQL)', () => {
           ].sort(),
         );
         expect(Object.keys(body.items[0].device).sort()).toEqual([
+          'alias',
           'id',
           'name',
           'publicId',

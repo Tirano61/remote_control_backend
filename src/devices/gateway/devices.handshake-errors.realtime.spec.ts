@@ -28,6 +28,7 @@ import {
   DEVICE_TOKEN_TYPE,
   DeviceJwtPayload,
 } from '../auth/interfaces/device-jwt-payload.interface';
+import { DeviceUpdatesNotifier } from '../device-updates.notifier';
 import { DevicesService } from '../devices.service';
 import { DeviceCredential } from '../entities/device-credential.entity';
 import { Device } from '../entities/device.entity';
@@ -243,6 +244,7 @@ describe('DevicesGateway — connect_error por Socket.IO real', () => {
         DeviceAuthService,
         DeviceCredentialsService,
         DevicesService,
+        DeviceUpdatesNotifier,
         // Solo lo usa la eliminacion, que no se ejercita aqui.
         { provide: SupportRequestsService, useValue: {} },
         // Desactivar cierra las sesiones vivas en la misma transaccion; aqui no
@@ -302,6 +304,7 @@ describe('DevicesGateway — connect_error por Socket.IO real', () => {
       id: DEVICE_ID,
       publicId: PUBLIC_ID,
       name: 'Tablet Tolva 01',
+      alias: null,
       manufacturer: null,
       model: null,
       androidVersion: null,

@@ -165,6 +165,7 @@ export class RemoteSessionHistoryService {
         'device.id',
         'device.publicId',
         'device.name',
+        'device.alias',
         'technician.id',
         'technician.fullName',
       ]);

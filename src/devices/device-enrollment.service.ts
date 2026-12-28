@@ -7,6 +7,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { randomInt } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { DeviceNotFoundException } from './device-administration.errors';
+import { deviceNameForTablet } from './device-name-for-tablet';
 import { ActivateDeviceDto } from './dto/activate-device.dto';
 import { DevicesService } from './devices.service';
 import { Device } from './entities/device.entity';
@@ -38,7 +39,10 @@ export interface DeviceActivationResponse {
   activated: true;
   deviceId: string;
   publicId: string;
-  name: string | null;
+  /** Nunca `null` ni vacio: ver `deviceNameForTablet`. */
+  name: string;
+  /** El que ya tenia: el alias sobrevive al re-enrolamiento. */
+  alias: string | null;
   deviceSecret: string;
 }
 
@@ -268,7 +272,8 @@ export class DeviceEnrollmentService {
       activated: true,
       deviceId: device.id,
       publicId: device.publicId,
-      name: device.name,
+      name: deviceNameForTablet(device),
+      alias: device.alias,
       deviceSecret,
     };
   }
