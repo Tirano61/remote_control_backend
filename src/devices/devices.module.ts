@@ -1,6 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
+import {
+  APPLICATION_CATALOG_ENTRIES,
+  ApplicationCatalog,
+} from './applications/application-catalog';
+import { DeviceApplicationInventoryController } from './applications/device-application-inventory.controller';
+import { DeviceApplicationsController } from './applications/device-applications.controller';
+import { DeviceApplicationsService } from './applications/device-applications.service';
 import { DeviceAuthModule } from './auth/device-auth.module';
 import { DeviceEnrollmentController } from './device-enrollment.controller';
 import { DeviceEnrollmentService } from './device-enrollment.service';
@@ -9,6 +16,8 @@ import { DevicesGateway } from './gateway/devices.gateway';
 import { DevicesService } from './devices.service';
 import { DeviceDiagnosticsController } from './diagnostics/device-diagnostics.controller';
 import { DeviceDiagnosticsService } from './diagnostics/device-diagnostics.service';
+import { DeviceApplicationInventory } from './entities/device-application-inventory.entity';
+import { DeviceApplication } from './entities/device-application.entity';
 import { DeviceEnrollment } from './entities/device-enrollment.entity';
 import { Device } from './entities/device.entity';
 import { DevicePresenceModule } from './presence/device-presence.module';
@@ -21,19 +30,36 @@ import { SupportRequestsModule } from '../support-requests/support-requests.modu
 @Module({
   // `DeviceDiagnosticsController` es de la tablet (`@DeviceAuth()`): recibe su
   // diagnostico basico, que la API administrativa devuelve en `diagnostics`.
+  // `DeviceApplicationsController` tambien es de la tablet (su inventario de
+  // aplicaciones); `DeviceApplicationInventoryController` lo muestra a la
+  // consola en `GET /devices/:id/applications`.
   controllers: [
     DevicesController,
     DeviceEnrollmentController,
     DeviceDiagnosticsController,
+    DeviceApplicationsController,
+    DeviceApplicationInventoryController,
   ],
   providers: [
     DevicesService,
     DeviceEnrollmentService,
     DevicesGateway,
     DeviceDiagnosticsService,
+    DeviceApplicationsService,
+    // El catalogo privado del repositorio, comprobado al arrancar: uno invalido
+    // impide arrancar. Las pruebas pueden sustituirlo.
+    {
+      provide: ApplicationCatalog,
+      useFactory: () => new ApplicationCatalog(APPLICATION_CATALOG_ENTRIES),
+    },
   ],
   imports: [
-    TypeOrmModule.forFeature([Device, DeviceEnrollment]),
+    TypeOrmModule.forFeature([
+      Device,
+      DeviceEnrollment,
+      DeviceApplicationInventory,
+      DeviceApplication,
+    ]),
     // AuthModule aporta Passport/JwtStrategy para poder usar @Auth() en las rutas.
     AuthModule,
     // Identidad propia del dispositivo: emite la credencial al activarse el

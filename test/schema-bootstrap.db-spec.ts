@@ -42,6 +42,8 @@ const TABLES = [
   'device_enrollments',
   'support_requests',
   'remote_sessions',
+  'device_application_inventories',
+  'device_applications',
 ];
 
 /** Lo que no son lecturas ni control de la transaccion. */
@@ -283,8 +285,9 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
       'Ready: the database is empty and every check passed. Nothing was changed.',
     );
     // 26 desde la eliminacion administrativa: `IDX_users_email_live` sustituye
-    // a la unicidad global del email.
-    expect(output).toContain('26 statements, in one transaction:');
+    // a la unicidad global del email. 30 desde el inventario de aplicaciones:
+    // dos tablas y sus dos claves foraneas.
+    expect(output).toContain('30 statements, in one transaction:');
     expect(output).toContain('1. CREATE EXTENSION IF NOT EXISTS "uuid-ossp";');
     expect(output).toContain(
       'vs development:    same server, another database',
@@ -406,7 +409,7 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
       );
       expect(execution.output).toContain('Pending (TypeORM):   0 statement(s)');
 
-      expect(plan).toHaveLength(26);
+      expect(plan).toHaveLength(30);
       expect(ddlOf(execution.statements).map((sql) => sql.trim())).toEqual(
         plan,
       );
@@ -452,7 +455,10 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
         ),
       );
 
-      expect(Object.keys(indexes)).toHaveLength(19); // 11 + 6 PK + 2 UNIQUE
+      expect(Object.keys(indexes)).toHaveLength(21); // 11 + 8 PK + 2 UNIQUE
+      expect(indexes.PK_device_applications).toMatch(
+        /^CREATE UNIQUE INDEX .*\("deviceId", "packageId"\)$/,
+      );
       expect(indexes.IDX_device_credentials_active).toMatch(
         /^CREATE UNIQUE INDEX .* WHERE \("revokedAt" IS NULL\)$/,
       );
@@ -487,6 +493,8 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
       );
 
       expect(foreignKeys).toEqual([
+        'device_application_inventories.deviceId -> devices c',
+        'device_applications.deviceId -> device_application_inventories c',
         'device_credentials.deviceId -> devices c',
         'device_enrollments.deviceId -> devices c',
         'remote_sessions.deviceId -> devices c',
@@ -563,7 +571,7 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
 
       expect(code).toBe(EXIT_OK);
       expect(output).toContain(
-        'Foreign keys:        7, referenced table and ON DELETE checked',
+        'Foreign keys:        9, referenced table and ON DELETE checked',
       );
       expect(output).toContain(
         'Indexes:             12 (6 unique, 6 partial, conditions checked)',
@@ -958,10 +966,11 @@ describe('inicializacion del esquema de produccion contra PostgreSQL', () => {
     expect(output).toContain(
       'Not committed: PostgreSQL discards the whole transaction, so nothing was created.',
     );
-    // Llego a enviar las cinco primeras tablas y la extension...
+    // Llego a enviar las siete primeras tablas (las del inventario de
+    // aplicaciones van antes), la extension y la que fallo...
     expect(
       ddlOf(statements).filter((sql) => sql.startsWith('CREATE TABLE')),
-    ).toHaveLength(6);
+    ).toHaveLength(8);
     // ...y no queda nada de ellas.
     expect(await snapshot(database)).toEqual(before);
   });
