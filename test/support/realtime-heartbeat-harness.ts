@@ -138,6 +138,7 @@ export const startRealtimeHeartbeatHarness = async (
     id: HARNESS_DEVICE_ID,
     publicId: HARNESS_PUBLIC_ID,
     name: 'Tablet Tolva 01',
+    alias: null,
     manufacturer: 'Samsung',
     model: 'SM-X210',
     androidVersion: '14',

@@ -22,6 +22,7 @@ import {
   DeviceNotFoundException,
   DeviceRevocationIncompleteException,
 } from './device-administration.errors';
+import { DeviceUpdatesNotifier } from './device-updates.notifier';
 import { DevicesService } from './devices.service';
 import { DeviceEnrollment } from './entities/device-enrollment.entity';
 import { Device } from './entities/device.entity';
@@ -176,6 +177,7 @@ describe('DevicesService (eliminacion)', () => {
         announceCancellations,
       } as unknown as SupportRequestsService,
       { revokeActiveCredentials } as unknown as DeviceCredentialsService,
+      { notify: jest.fn() } as unknown as DeviceUpdatesNotifier,
     );
   });
 

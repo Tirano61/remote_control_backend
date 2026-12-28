@@ -211,6 +211,7 @@ describe('DevicesGateway — clasificacion de errores del handshake', () => {
       id: DEVICE_ID,
       publicId: PUBLIC_ID,
       name: 'Tablet Tolva 01',
+      alias: null,
       manufacturer: null,
       model: null,
       androidVersion: null,

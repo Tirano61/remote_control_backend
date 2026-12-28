@@ -20,6 +20,7 @@ import { DeviceCredentialsService } from './auth/device-credentials.service';
 import { IdentityRevocationService } from '../revocation/identity-revocation.service';
 import { DeviceEnrollmentService } from './device-enrollment.service';
 import { DevicesController } from './devices.controller';
+import { DeviceUpdatesNotifier } from './device-updates.notifier';
 import { DevicesService } from './devices.service';
 import { Device } from './entities/device.entity';
 import { DevicePresenceTimestampsService } from './presence/device-presence-timestamps.service';
@@ -71,6 +72,7 @@ const baseDevice = (overrides: Partial<Device>): Device => ({
   id: randomUUID(),
   publicId: '123-456-789',
   name: 'Tablet Recepcion',
+  alias: null,
   manufacturer: 'Lenovo',
   model: 'TB-X505F',
   androidVersion: '10',
@@ -114,6 +116,7 @@ const PREVIOUS_FIELDS = [
   'id',
   'publicId',
   'name',
+  'alias',
   'manufacturer',
   'model',
   'androidVersion',
@@ -151,6 +154,7 @@ describe('DevicesController: diagnostics en la API administrativa', () => {
       controllers: [DevicesController],
       providers: [
         DevicesService,
+        { provide: DeviceUpdatesNotifier, useValue: { notify: jest.fn() } },
         DevicePresenceTimestampsService,
         { provide: getRepositoryToken(Device), useValue: deviceRepository },
         {

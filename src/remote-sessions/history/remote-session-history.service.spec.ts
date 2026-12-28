@@ -53,6 +53,7 @@ const device: Device = {
   id: randomUUID(),
   publicId: '384-729-142',
   name: 'Tablet Tolva 01',
+  alias: null,
   manufacturer: 'Samsung',
   model: 'SM-X210',
   androidVersion: '14',
@@ -282,6 +283,7 @@ describe('RemoteSessionHistoryItemDto.fromEntity', () => {
         id: device.id,
         publicId: '384-729-142',
         name: 'Tablet Tolva 01',
+        alias: null,
       },
       technician: { id: technician.id, name: 'Ana Tecnica' },
     });
@@ -502,6 +504,7 @@ describe('RemoteSessionHistoryService.findHistory', () => {
       'device.id',
       'device.publicId',
       'device.name',
+      'device.alias',
     ]);
   });
 
