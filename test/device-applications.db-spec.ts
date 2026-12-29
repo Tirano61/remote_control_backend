@@ -312,7 +312,7 @@ describe('Inventario de aplicaciones (PostgreSQL real)', () => {
 
     it('comprobacion vacia: REPORTED, ninguna instalada, distinto de nunca recibido', async () => {
       const { device, token } = await enrollForReal();
-      const none = TABLET.map(({ packageId }) => ({
+      const none = CATALOG.applications.map(({ packageId }) => ({
         packageId,
         installed: false,
       }));
