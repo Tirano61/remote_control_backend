@@ -24,20 +24,43 @@ describe('APPLICATION_CATALOG_ENTRIES', () => {
     ).not.toThrow();
   });
 
-  it('los paquetes de produccion encontrados en la tablet de pruebas, y solo esos', () => {
+  it('los paquetes confirmados y su nombre, y solo esos', () => {
     expect(
-      APPLICATION_CATALOG_ENTRIES.map(({ packageId }) => packageId).sort(),
-    ).toEqual([
-      'com.dramirez.agropen_hook',
-      'com.dramirez.haciendawifi',
-      'com.dramirez.jaguar2',
-      'com.dramirez.jaguarblewifi',
-      'com.dramirez.nueveplatoscestari',
-      'com.dramirez.st.remoto',
-      'com.dramirez.st7mixer',
-      'com.dramirez.st_hacienda_palermo',
-      'com.dramirez.yaguar',
-    ]);
+      Object.fromEntries(
+        APPLICATION_CATALOG_ENTRIES.map(({ packageId, name }) => [
+          packageId,
+          name,
+        ]),
+      ),
+    ).toEqual({
+      'com.balanzashook.feedmanga': 'Feed Manga',
+      'com.darioramirez.st456_administrador': 'ST456-ADMIN',
+      'com.dramirez.agropen_hook': 'AgroPen Hook',
+      'com.dramirez.balanzagarra': 'Pesaje Atriles',
+      'com.dramirez.certificaciones': 'TG30-VTV',
+      'com.dramirez.cuatroplatosejes': 'Platos',
+      'com.dramirez.g1.ble': 'G1-BLE',
+      'com.dramirez.h1_elite': 'H1-Elite',
+      'com.dramirez.haciendawifi': 'X1',
+      'com.dramirez.hookgpsscan': 'HOOK GPScan',
+      'com.dramirez.jaguar2': 'Jaguar BT',
+      'com.dramirez.jaguarakron': 'Jaguar Akron',
+      'com.dramirez.jaguarbleombu': 'Jaguar Ombu',
+      'com.dramirez.jaguarblewifi': 'Jaguar BLE',
+      'com.dramirez.nueveplatoscestari': 'Platos Tester',
+      'com.dramirez.st.remoto': 'ST Remoto',
+      'com.dramirez.st407administrador': 'ST407-ADMIN',
+      'com.dramirez.st457_wifi': 'HCS1',
+      'com.dramirez.st7mixer': 'ST7 Mixers',
+      'com.dramirez.st_hacienda_palermo': 'H1',
+      'com.dramirez.stonemixer': 'ST-ONE Mixer',
+      'com.dramirez.tg30arg': 'TG-30-AR',
+      'com.dramirez.yaguar': 'Jaguar',
+      'com.example.dramirez.garrraspuertoserie': 'Garras Puerto Serie',
+      'com.example.garra_ble_flutter_apk': 'Garra-BLE',
+      'com.example.rotoenfardadora_ble_wifi': 'ROTOagro',
+      'st455.wifi_celdainalambricaysmarttv': 'ST455-Wifi vieja',
+    });
   });
 
   it('sin variantes debug ni otros proyectos (TeamFlow)', () => {
