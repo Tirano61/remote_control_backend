@@ -44,27 +44,51 @@ from starting.
 
 ## Current entries
 
-**Every name is pending confirmation.** Each is the launcher label (`application-label`)
-of the APK installed on the test tablet on 2026-12-23, read from the APK itself. That is
-what a customer sees under the icon, but nobody has confirmed it is the commercial name.
-Where the projects disagree with the label, it is noted.
+**Every name was confirmed by the owner on 2026-12-29.** Usually it is the launcher
+label, what a customer sees under the icon; where the confirmed name is different, the
+label is in bold in the evidence.
 
-| `packageId` | Name shown | Installed on the test tablet | Confidence |
-|---|---|---|---|
-| `com.dramirez.agropen_hook` | AgroPen Hook | 3.0.5 (17) | Consistent everywhere |
-| `com.dramirez.st_hacienda_palermo` | H1 | 3.1.0 (19) | Consistent; maybe "H1 Palermo"? |
-| `com.dramirez.yaguar` | Jaguar | 3.0.1 (26) | **Conflicting** |
-| `com.dramirez.jaguarblewifi` | Jaguar BLE | 3.3.9 (19) | Consistent |
-| `com.dramirez.jaguar2` | Jaguar BT | 3.4.1 (18) | **Conflicting** |
-| `com.dramirez.nueveplatoscestari` | Platos Tester | 1.0.1 (1) | **Conflicting** |
-| `com.dramirez.st.remoto` | ST Remoto | 5.1.1 (53) | **Conflicting** |
-| `com.dramirez.st7mixer` | ST7 Mixers | 2.0.1 (14) | Consistent |
-| `com.dramirez.haciendawifi` | X1 | 3.0.4 (27) | Consistent |
+There are 27 entries. The first nine were found installed on the test tablet on 2026-12-23:
+
+| `packageId` | Name shown | Installed on the test tablet |
+|---|---|---|
+| `com.dramirez.agropen_hook` | AgroPen Hook | 3.0.5 (17) |
+| `com.dramirez.st_hacienda_palermo` | H1 | 3.1.0 (19) |
+| `com.dramirez.yaguar` | Jaguar | 3.0.1 (26) |
+| `com.dramirez.jaguarblewifi` | Jaguar BLE | 3.3.9 (19) |
+| `com.dramirez.jaguar2` | Jaguar BT | 3.4.1 (18) |
+| `com.dramirez.nueveplatoscestari` | Platos Tester | 1.0.1 (1) |
+| `com.dramirez.st.remoto` | ST Remoto | 5.1.1 (53) |
+| `com.dramirez.st7mixer` | ST7 Mixers | 2.0.1 (14) |
+| `com.dramirez.haciendawifi` | X1 | 3.0.4 (27) |
 
 The versions are `versionName (versionCode)` as installed on the test tablet (`T10A`) on
 2026-12-23. They are only evidence; the backend stores whatever each tablet reports.
 
-### Evidence
+The other eighteen were added on 2026-12-29 from their Android projects, not from a tablet:
+
+| `packageId` | Name shown | Project | `android:label` | Other names and notes |
+|---|---|---|---|---|
+| `com.dramirez.cuatroplatosejes` | Platos | `CuatroPlatos-apk` | Platos | README "Cuatro Platos"; iOS "4 Platos" |
+| `com.dramirez.g1.ble` | G1-BLE | `G1-BLE-Flutter` | G1-BLE | README "X1-BLE-APK"; iOS "G1" |
+| `com.dramirez.h1_elite` | H1-Elite | `H1-elite-APK` | H1-Elite | README "H1 Elite" |
+| `com.dramirez.hookgpsscan` | HOOK GPScan | `Hook_GpsScan_APK` | HOOK GPScan | README "Hook GPS Scan"; iOS "X1" (a leftover) |
+| `com.dramirez.stonemixer` | ST-ONE Mixer | `ST-one-Mixer-APk` | ST-ONE Mixer | – |
+| `com.dramirez.st407administrador` | ST407-ADMIN | `ST407-Administrador-APK` | ST407-ADMIN | README "ST407 Administrador APK" |
+| `com.darioramirez.st456_administrador` | ST456-ADMIN | `St456Administrador` | ST456-ADMIN | – |
+| `com.dramirez.tg30arg` | TG-30-AR | `TG30-Flutter-APK` | TG-30-AR | iOS "TG-30" |
+| `com.dramirez.certificaciones` | TG30-VTV | `TG30-VTV-Flutter-` | TG30-VTV | iOS "TG-30-AR" |
+| `com.dramirez.jaguarakron` | Jaguar Akron | `jaguar-bluetooth-akron-apk` | Jaguar Akron | iOS "Jaguar" |
+| `com.dramirez.jaguarbleombu` | Jaguar Ombu | `jaguar_ble_ombu` | **Jaguar Auto** | iOS "Jaguar Auto"; pubspec "App de pesada de granos con conexión BLE/WiFi Ombu" |
+| `com.dramirez.balanzagarra` | Pesaje Atriles | `pesaje_atriles` | **Balanza de garra** | iOS "Pesaje Atriles" |
+| `com.example.garra_ble_flutter_apk` | Garra-BLE | `garra_ble_flutter_apk` | **ST455-Forest** | iOS "Garra Ble Flutter Apk" |
+| `com.example.rotoenfardadora_ble_wifi` | ROTOagro | `rotoenfardadora_ble_wifi` | ROTOagro | README and iOS "RotoEnfardadora BLE" |
+| `com.balanzashook.feedmanga` | Feed Manga | Not checked | Not checked | `packageId` as published on Google Play, confirmed by the owner |
+| `com.example.dramirez.garrraspuertoserie` | Garras Puerto Serie | `GarraSerieAtriles-APK` | Garras Puerto Serie | Also `GarraSerieAtrilesArauco`: same id and label |
+| `com.dramirez.st457_wifi` | HCS1 | `HCS1` | **ST457-WIFI** | README "ST457 TABLET" |
+| `st455.wifi_celdainalambricaysmarttv` | ST455-Wifi vieja | `ST455-wifi-celddaInalambica` | **ST455-Wifi** | Also the `Camara` branch (project folder `CAMARA`): same id and label |
+
+### Evidence of the first nine
 
 Gathered on 2026-12-23 from three sources, without inferring anything from the
 `packageId` itself:
@@ -92,35 +116,36 @@ Gathered on 2026-12-23 from three sources, without inferring anything from the
 | `com.dramirez.st7mixer` | `ST7-Mixer-APk` (`st7-mixer-apk`) | ST7 Mixers | ST7 Mixers / ST7 Mixers (`main`) | iOS "ST7 Mixers"; README "st_1_cargadescarga" (the package name) |
 | `com.dramirez.haciendawifi` | `X1-Flutter-APK` | X1 | X1 / X1 (`main`) | iOS "X1" |
 
-Each `packageId` appears in exactly one project (apart from a deleted copy of
-`jaguar_ble_wifi` in the recycle bin).
+### Projects that share a `packageId`
 
-### Decisions pending
+Android treats two builds with the same `applicationId` as the same application, so the
+catalog has one entry for both and the console cannot tell them apart by name:
 
-1. **Confirm or correct every name.** Especially the four marked *Conflicting*:
-   * `com.dramirez.yaguar`: "Jaguar" (launcher) or "Yaguar WIFI" (README)?
-   * `com.dramirez.jaguar2`: "Jaguar BT" (launcher), "Jaguar" (iOS, README) or "Yaguar"
-     (app title)?
-   * `com.dramirez.nueveplatoscestari`: "Platos Tester" (launcher) or "Platos Cestari"
-     (README and app title)?
-   * `com.dramirez.st.remoto`: "ST Remoto" (installed build) or "Remoto ST567" (default
-     branch)?
-   * and whether `com.dramirez.st_hacienda_palermo` is just "H1".
-2. **Other Balanzas Hook applications.** These `applicationId`s exist in projects on the
-   development computer but were not on the test tablet, so they are **not** in the
-   catalog: `com.dramirez.cuatroplatosejes`, `com.dramirez.g1.ble`,
-   `com.dramirez.h1_elite`, `com.dramirez.hookgpsscan`, `com.dramirez.stonemixer`,
-   `com.dramirez.st407administrador`, `com.dramirez.tg30arg`,
-   `com.dramirez.certificaciones`, `com.dramirez.jaguarakron`,
-   `com.dramirez.jaguarbleombu`, `com.dramirez.st457_wifi`. Whether any of them belongs
-   in the catalog, and with what name, is a decision to make.
+* `com.example.dramirez.garrraspuertoserie`: `GarraSerieAtriles-APK` and
+  `GarraSerieAtrilesArauco`.
+* `st455.wifi_celdainalambricaysmarttv`: `ST455-wifi-celddaInalambica` and its `Camara`
+  branch.
+
+### Earlier `applicationId`s, not in the catalog
+
+Other branches of these projects build with a different `applicationId`, which Android
+treats as another application. A tablet that still has one of those builds is **not**
+detected by the entry of the current one:
+
+| Earlier `applicationId` | Current entry |
+|---|---|
+| `com.dramirez.cuatroplatos` | Platos |
+| `com.dramirez.terneros.ble` | G1-BLE |
+| `com.darioramirez.st407_administrador` | ST407-ADMIN |
+| `com.dramirez.remoto.st457` | ST Remoto |
+| `com.example.dramirez.at455wifi` | ST455-Wifi vieja |
 
 ### Excluded on purpose
 
 | `packageId` | Found on the tablet as | Why it is not in the catalog |
 |---|---|---|
 | `com.dramirez.medidasequipos.debug` | "Medidas de equipos" 1.0.0 (1) | Debug variant (project `medidas_equipos`, release id `com.dramirez.medidasequipos`) |
-| `com.dramirez.balanzagarra.debug` | "Balanza de garra (debug)" 1.0.0 (1) | Debug variant (project `pesaje_atriles`, release id `com.dramirez.balanzagarra`) |
+| `com.dramirez.balanzagarra.debug` | "Balanza de garra (debug)" 1.0.0 (1) | Debug variant (project `pesaje_atriles`); the release id, `com.dramirez.balanzagarra`, is in the catalog |
 | `com.dramirez.teamflow` | "TeamFlow" 2.0.0 (2) | Another project, not a Balanzas Hook scale application |
 
 A test fails if a `.debug` package or TeamFlow is added.
@@ -143,8 +168,8 @@ Once deployed, every inventory already stored shows the new name: names are not 
 ### Add an application
 
 1. Find the `applicationId` of the **release** build in its project
-   (`android/app/build.gradle(.kts)`), not of a debug or flavour variant, and check that no
-   other project uses it.
+   (`android/app/build.gradle(.kts)`), not of a debug or flavour variant, and check whether
+   another project uses it (see [Projects that share a `packageId`](#projects-that-share-a-packageid)).
 2. Add `{ packageId, name }` with a comment naming the project and the evidence of the
    name. The order of the file does not matter: the console shows them sorted by name.
 3. Update the table above and the expected list in `application-catalog.spec.ts`.

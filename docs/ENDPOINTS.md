@@ -1673,7 +1673,8 @@ Response 200 — the device has reported:
 ```
 
 (A tablet whose Asistencia remota checks three applications: two installed, one not
-found, and no information about the other six.)
+found, and no information about the others. The example is shortened: the real response
+carries one entry per catalog application.)
 
 Response 200 — the device never reported:
 
