@@ -33,11 +33,11 @@ export interface CatalogApplication {
  * todavia consulta ese paquete reciban `400` en cada inventario: solo se quita
  * una entrada que ninguna version publicada consulta.
  *
- * NOMBRES PENDIENTES DE CONFIRMAR: todos. Cada `name` es la etiqueta del
- * lanzador (`application-label`) del APK instalado en la tablet de pruebas el
- * 2026-12-23, no un nombre comercial confirmado. Las variantes debug
- * (`com.dramirez.medidasequipos.debug`, `com.dramirez.balanzagarra.debug`) y
- * TeamFlow (`com.dramirez.teamflow`) quedan fuera a proposito.
+ * NOMBRES CONFIRMADOS por el responsable el 2026-12-29. Donde el nombre no es la
+ * etiqueta del lanzador (`android:label`), el comentario de la entrada la dice.
+ * Las variantes debug (`com.dramirez.medidasequipos.debug`,
+ * `com.dramirez.balanzagarra.debug`) y TeamFlow (`com.dramirez.teamflow`)
+ * quedan fuera a proposito.
  */
 export const APPLICATION_CATALOG_ENTRIES: readonly CatalogApplication[] = [
   // Repositorio AgroPen-App.
@@ -58,6 +58,50 @@ export const APPLICATION_CATALOG_ENTRIES: readonly CatalogApplication[] = [
   { packageId: 'com.dramirez.st7mixer', name: 'ST7 Mixers' },
   // Repositorio X1-Flutter-APK.
   { packageId: 'com.dramirez.haciendawifi', name: 'X1' },
+  // Repositorio CuatroPlatos-apk (su README: "Cuatro Platos").
+  { packageId: 'com.dramirez.cuatroplatosejes', name: 'Platos' },
+  // Repositorio G1-BLE-Flutter.
+  { packageId: 'com.dramirez.g1.ble', name: 'G1-BLE' },
+  // Repositorio H1-elite-APK.
+  { packageId: 'com.dramirez.h1_elite', name: 'H1-Elite' },
+  // Repositorio Hook_GpsScan_APK (su README: "Hook GPS Scan").
+  { packageId: 'com.dramirez.hookgpsscan', name: 'HOOK GPScan' },
+  // Repositorio ST-one-Mixer-APk.
+  { packageId: 'com.dramirez.stonemixer', name: 'ST-ONE Mixer' },
+  // Repositorio ST407-Administrador-APK.
+  { packageId: 'com.dramirez.st407administrador', name: 'ST407-ADMIN' },
+  // Repositorio St456Administrador (`darioramirez`, no `dramirez`).
+  { packageId: 'com.darioramirez.st456_administrador', name: 'ST456-ADMIN' },
+  // Repositorio TG30-Flutter-APK.
+  { packageId: 'com.dramirez.tg30arg', name: 'TG-30-AR' },
+  // Repositorio TG30-VTV-Flutter-.
+  { packageId: 'com.dramirez.certificaciones', name: 'TG30-VTV' },
+  // Proyecto jaguar-bluetooth-akron-apk.
+  { packageId: 'com.dramirez.jaguarakron', name: 'Jaguar Akron' },
+  // Repositorio jaguar_ble_ombu (su etiqueta: "Jaguar Auto").
+  { packageId: 'com.dramirez.jaguarbleombu', name: 'Jaguar Ombu' },
+  // Repositorio pesaje_atriles (su etiqueta: "Balanza de garra").
+  { packageId: 'com.dramirez.balanzagarra', name: 'Pesaje Atriles' },
+  // Repositorio garra_ble_flutter_apk (su etiqueta: "ST455-Forest").
+  { packageId: 'com.example.garra_ble_flutter_apk', name: 'Garra-BLE' },
+  // Repositorio rotoenfardadora_ble_wifi.
+  { packageId: 'com.example.rotoenfardadora_ble_wifi', name: 'ROTOagro' },
+  // Sin proyecto revisado: ID publicado en Play Store, confirmado por el responsable.
+  { packageId: 'com.balanzashook.feedmanga', name: 'Feed Manga' },
+  // Repositorios GarraSerieAtriles-APK y GarraSerieAtrilesArauco: comparten ID
+  // (con tres `r`), asi que se muestran como una sola aplicacion.
+  {
+    packageId: 'com.example.dramirez.garrraspuertoserie',
+    name: 'Garras Puerto Serie',
+  },
+  // Repositorio HCS1 (su etiqueta: "ST457-WIFI").
+  { packageId: 'com.dramirez.st457_wifi', name: 'HCS1' },
+  // Repositorio ST455-wifi-celddaInalambica (su etiqueta: "ST455-Wifi") y su rama
+  // `Camara`: comparten ID, asi que se muestran como una sola aplicacion.
+  {
+    packageId: 'st455.wifi_celdainalambricaysmarttv',
+    name: 'ST455-Wifi vieja',
+  },
 ];
 
 /**
